@@ -270,6 +270,11 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         if frozen is None:
             super()._reset_idx(env_ids)
             return
+        # Isaac Lab 3.0 passes ``slice(None)`` (or None) for "all envs"; older versions pass an index tensor or list.
+        if env_ids is None:
+            env_ids = slice(None)
+        if isinstance(env_ids, slice):
+            env_ids = torch.arange(self.num_envs, device=self.device)[env_ids]
         ids = torch.as_tensor(env_ids, device=self.device).reshape(-1)
         ids = ids[~frozen[ids]]
         if ids.numel():
