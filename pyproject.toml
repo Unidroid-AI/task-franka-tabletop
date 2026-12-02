@@ -1,10 +1,30 @@
-# The installable package is source/franka_tabletop. From an Isaac Lab 3.0 environment:
-#   python -m pip install -e source/franka_tabletop
+# The installable package lives in source/franka_tabletop/franka_tabletop. This root file builds it, so
+# `pip install .` (what the Unidroid sandbox runs on the pinned repo) and `pip install -e .` both install it.
+
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name = "task-franka-tabletop"
+name = "franka_tabletop"
 version = "0.1.0"
 description = "Unidroid Franka tabletop benchmark for Isaac Lab."
 authors = [{ name = "Unidroid" }]
 license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.20",
+    # moviepy 2 removed moviepy.editor, which write_clip imports.
+    "moviepy>=1.0.3,<2",
+]
+
+[project.entry-points."isaaclab.tasks"]
+franka_tabletop = "franka_tabletop.tasks"
+
+[tool.setuptools.packages.find]
+where = ["source/franka_tabletop"]
+include = ["franka_tabletop*"]
+
+[tool.setuptools.package-data]
+franka_tabletop = ["assets/robots/*"]

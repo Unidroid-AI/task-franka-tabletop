@@ -67,7 +67,7 @@ wording. The bundle is, in order: the `bundle_path` argument or `ISAAC_EVAL_BUND
 Inside an Isaac Lab 3.0 environment:
 
 ```bash
-pip install -e source/franka_tabletop
+pip install -e .
 ```
 
 ## License
