@@ -87,13 +87,24 @@ def test_horizon_counts_what_must_get_done(success, horizon):
     assert axes.horizon_of(success) == horizon
 
 
+def test_every_success_op_has_a_skill():
+    """A new op in spec.py must be classified in axes.py, or its episodes silently fall into "other"."""
+    from franka_tabletop import spec
+
+    known = set(spec.OPS) | {"in_order", "choose"}  # parsed specially by spec._parse
+    assert known <= set(axes._SKILL_OF_OP), f"unclassified ops: {sorted(known - set(axes._SKILL_OF_OP))}"
+    assert set(axes._SKILL_OF_OP) <= known, f"ops spec.py does not know: {sorted(set(axes._SKILL_OF_OP) - known)}"
+    assert set(axes._SKILL_OF_OP.values()) == {"container", "place_on", "other"}
+
+
 @pytest.mark.parametrize(
     ("success", "skill"),
     [
         ({"op": "in_container", "objects": ["a"], "container": "bin"}, "container"),
         ({"op": "inside", "objects": ["a"], "container": "bin"}, "container"),
         ({"op": "on_top", "object": "a", "reference": "bin"}, "place_on"),
-        ({"op": "in_order", "objects": ["a", "b"], "container": "bin"}, "place_on"),
+        ({"op": "in_order", "objects": ["a", "b"], "container": "bin"}, "container"),
+        ({"op": "choose", "objects": ["a", "b"], "container": "bin", "k": 1}, "container"),
         ({"op": "upright", "objects": ["a"]}, "other"),
         ({"op": "picked_up", "object": "a"}, "other"),
         ({"op": "outside_and_on_surface", "objects": ["a"], "container": "bin"}, "other"),
@@ -174,7 +185,7 @@ def test_the_real_v0_bundle_has_enough_episodes_on_every_level():
         for axis, level in tags.items():
             levels.setdefault(axis, Counter())[level] += 1
     assert {axis: dict(counts) for axis, counts in levels.items()} == {
-        "skill": {"container": 33, "place_on": 17, "other": 10},
+        "skill": {"container": 34, "place_on": 16, "other": 10},
         "horizon": {"single": 30, "multi": 17, "many": 13},
         "clutter": {"sparse": 26, "medium": 16, "dense": 18},
         "scene": {"home_office": 30, "brown_photostudio": 30},

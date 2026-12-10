@@ -15,8 +15,8 @@ orchestrator, which never starts Isaac Sim, can import it.
 ======================  ==================================================================================
 Axis                    Levels and rule
 ======================  ==================================================================================
-``skill``               ``container`` (in_container, inside, enclosed), ``place_on`` (on_top, stacked,
-                        in_order), ``other`` (upright, on_side, picked_up, outside, centered, ...). A
+``skill``               ``container`` (in_container, inside, enclosed, in_order, choose), ``place_on``
+                        (on_top, stacked), ``other`` (upright, on_side, picked_up, outside, centered, ...). A
                         composite check takes its most common leaf skill; the first leaf breaks ties.
 ``horizon``             Things the episode must get done: ``single`` (1), ``multi`` (2), ``many`` (3 or
                         more, or any ordered check). ``all`` adds its parts, ``any`` needs the cheapest part,
@@ -37,13 +37,23 @@ from typing import Any
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 _COMPOSITES = ("all", "any", "choose")
+# Every success op is listed, so a new op in spec.py fails tests/test_axes.py until it is classified here (an op
+# missing at run time still counts, as "other"). ``in_order`` and ``choose`` check containers: spec.py parses them
+# into ``in_container`` goals. Composites (all, any, choose with checks) take the skill of their leaves.
 _SKILL_OF_OP = {
     "in_container": "container",
     "inside": "container",
     "enclosed": "container",
+    "in_order": "container",
+    "choose": "container",
     "on_top": "place_on",
     "stacked": "place_on",
-    "in_order": "place_on",
+    "outside": "other",
+    "outside_and_on_surface": "other",
+    "on_side": "other",
+    "upright": "other",
+    "picked_up": "other",
+    "centered": "other",
 }
 _NAME_KEYS = ("object", "objects", "container", "reference", "support", "target", "surface", "require_contact_with")
 
