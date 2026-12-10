@@ -62,6 +62,14 @@ The phase bundle supplies each scene and instruction. Later phases use other bun
 wording. The bundle is, in order: the `bundle_path` argument or `ISAAC_EVAL_BUNDLE_DIR`, then
 `~/.unidroid/bench-cache/<env_id>/bundle`, then the EnvHub download.
 
+### Axes
+
+`franka_tabletop.axes:tags_for` tells `isaac-eval` which levels each episode has, so results can be broken down by
+**skill** (into a container, place on or stack, other), **horizon** (1, 2 or 3+ things to get done), **clutter**
+(placements no success check mentions: sparse 0-3, medium 4-9, dense 10+) and **scene** (the background). It only
+reads `<bundle>/scenes/<task_id>-<scene_id>.json`; it needs no change to the bundle, predicates, environment or
+scoring, and imports neither Isaac nor torch. The thresholds are constants in `axes.py`.
+
 ## Install
 
 Inside an Isaac Lab 3.0 environment:
