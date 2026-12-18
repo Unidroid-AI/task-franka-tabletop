@@ -8,9 +8,10 @@
 ``isaac-eval`` calls :func:`tags_for` for every (task, scene, variant) of a benchmark and reports the success
 rate per tag. Tags are informational: they never change an episode, a seed or the score.
 
-This module reads ``<bundle>/scenes/<task_id>-<scene_id>.json`` only (the ``background``, the ``success`` block
-and the ``placements``). It must stay free of Isaac, torch and the rest of this package so that the evaluation
-orchestrator, which never starts Isaac Sim, can import it.
+This module reads the scene file only (the ``background``, the ``success`` block and the ``placements``), wherever
+the bundle's schema puts it (see :mod:`franka_tabletop.scenes.layout`). It must stay free of Isaac, torch and the
+rest of this package, :mod:`~franka_tabletop.scenes.layout` aside, so that the evaluation orchestrator, which never
+starts Isaac Sim, can import it.
 
 ======================  ==================================================================================
 Axis                    Levels and rule
@@ -29,11 +30,12 @@ Axis                    Levels and rule
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from .scenes.layout import read_scene
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 _COMPOSITES = ("all", "any", "choose")
@@ -190,9 +192,7 @@ def _int(value: Any, default: int) -> int:
 def _read_scene(bundle_dir: Path, task_id: str, scene_id: str) -> dict[str, Any] | None:
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+", task_id) or not re.fullmatch(r"[A-Za-z0-9_.\-]+", scene_id):
         return None
-    path = bundle_dir / "scenes" / f"{task_id}-{scene_id}.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return read_scene(bundle_dir, task_id, scene_id)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None

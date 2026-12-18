@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,6 +15,7 @@ import numpy as np
 from ..spec import TabletopTaskSpec, spec_from_success
 from .bundle import asset_from_record
 from .catalog import ObjectAsset
+from .layout import read_scene
 
 
 @dataclass
@@ -67,10 +67,9 @@ def scene_spec(task_id: str, payload: dict) -> TabletopTaskSpec:
 
 def load_scene(bundle: str | Path, task_id: str, scene_id: str) -> SceneInstance | None:
     """Load the benchmark layout for one scene. Returns None when the file is absent."""
-    path = Path(bundle) / "scenes" / f"{task_id}-{scene_id}.json"
-    if not path.is_file():
+    payload = read_scene(bundle, task_id, scene_id)
+    if payload is None:
         return None
-    payload = json.loads(path.read_text(encoding="utf-8"))
     spec = scene_spec(task_id, payload)
     placements = [
         Placement(
