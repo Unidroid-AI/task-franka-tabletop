@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from isaaclab_physx.physics import PhysxCfg
@@ -48,6 +47,7 @@ from .scenes.bundle import (
     xyzw_from_wxyz,
 )
 from .scenes.composer import scene_spec
+from .scenes.layout import read_scene
 from .scenes.mixed import SURFACE_ENTITY, ObjectVariant, plan_mixed
 
 # Replaced from the benchmark scene before the simulation starts.
@@ -260,10 +260,7 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
         return
     bundle = Path(cfg.bundle_path)
     stage = read_stage(bundle)
-    scene_file = bundle / "scenes" / f"{cfg.task_id}-{cfg.scene_id}.json"
-    if not scene_file.is_file():
-        raise FileNotFoundError(f"benchmark has no scene {cfg.task_id}-{cfg.scene_id} under {bundle}")
-    payload = json.loads(scene_file.read_text(encoding="utf-8"))
+    payload = _scene_payload(bundle, cfg.task_id, cfg.scene_id)
     _apply_benchmark_physics(cfg, dict(stage.get("physics") or {}))
     background = resolve_background(stage, _choice(payload, "background"))
     cfg.scene.background.spawn = cfg.scene.background.spawn.replace(
@@ -299,10 +296,10 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
 
 
 def _scene_payload(bundle: Path, task_id: str, scene_id: str) -> dict:
-    scene_file = bundle / "scenes" / f"{task_id}-{scene_id}.json"
-    if not scene_file.is_file():
+    payload = read_scene(bundle, task_id, scene_id)
+    if payload is None:
         raise FileNotFoundError(f"benchmark has no scene {task_id}-{scene_id} under {bundle}")
-    return json.loads(scene_file.read_text(encoding="utf-8"))
+    return payload
 
 
 def _tune_spawn(spawn: sim_utils.UsdFileCfg, scale, kinematic: bool) -> sim_utils.UsdFileCfg:
