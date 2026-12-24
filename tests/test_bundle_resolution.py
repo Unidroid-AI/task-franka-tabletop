@@ -3,65 +3,45 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Unit tests for local/cached bundle resolution in franka_tabletop.scenes.bundle."""
-
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "source" / "franka_tabletop"))
 
-from franka_tabletop.scenes.bundle import resolve_bundle_path
+udbench = pytest.importorskip("udbench")
+from franka_tabletop.scenes.bundle import resolve_bundle_path  # noqa: E402
+
+ENV_ID = "franka-tabletop-v4"
 
 
-def _write_manifest(bundle_dir: Path, env_id: str = "franka-tabletop-v11") -> Path:
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    (bundle_dir / "manifest.yaml").write_text(f"id: {env_id}\nversion: 1.0.0\n", encoding="utf-8")
-    return bundle_dir
+def _bundle(folder: Path, env_id: str = ENV_ID) -> Path:
+    folder.mkdir(parents=True)
+    (folder / "manifest.yaml").write_text(f"id: {env_id}\nversion: 1.0.0\nbenchmark: benchmark.yaml\n", encoding="utf-8")
+    (folder / "benchmark.yaml").write_text("tasks: []\n", encoding="utf-8")
+    return folder
 
 
-def test_resolve_bundle_path_prefers_explicit_then_env_then_unidroid_cache(tmp_path: Path, monkeypatch):
-    # Ensure nepher is never imported when local/cached bundles exist.
-    monkeypatch.setitem(sys.modules, "nepher", None)
+def test_an_explicit_folder_comes_before_the_environment(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ISAAC_EVAL_BUNDLE_DIR", str(_bundle(tmp_path / "environment")))
+    assert Path(resolve_bundle_path(ENV_ID)) == (tmp_path / "environment").resolve()
+    explicit = _bundle(tmp_path / "explicit")
+    assert Path(resolve_bundle_path(ENV_ID, explicit)) == explicit.resolve()
+
+
+def test_a_bundle_with_another_id_is_refused(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("ISAAC_EVAL_BUNDLE_DIR", raising=False)
-
-    cache_root = tmp_path / "bench-cache"
-    monkeypatch.setenv("UNIDROID_CACHE_DIR", str(cache_root))
-
-    # 1. Unidroid bench-cache with wrapped single top-level folder
-    cached_inner = _write_manifest(cache_root / "franka-s1-pub" / "bundle" / "franka-tabletop-v11")
-    (cache_root / "franka-s1-pub" / "bundle" / "__MACOSX").mkdir(parents=True, exist_ok=True)
-    assert Path(resolve_bundle_path("franka-s1-pub")) == cached_inner.resolve()
-
-    # 2. ISAAC_EVAL_BUNDLE_DIR overrides cache
-    env_bundle = _write_manifest(tmp_path / "env-bundle")
-    monkeypatch.setenv("ISAAC_EVAL_BUNDLE_DIR", str(env_bundle))
-    assert Path(resolve_bundle_path("franka-s1-pub")) == env_bundle.resolve()
-
-    # 3. Explicit bundle_path overrides ISAAC_EVAL_BUNDLE_DIR
-    explicit_bundle = _write_manifest(tmp_path / "explicit" / "wrapped")
-    assert Path(resolve_bundle_path("franka-s1-pub", tmp_path / "explicit")) == explicit_bundle.resolve()
+    with pytest.raises(udbench.BundleError):
+        resolve_bundle_path(ENV_ID, _bundle(tmp_path / "other", "franka-tabletop-v3"))
 
 
-def test_resolve_bundle_path_falls_back_to_nepher_when_uncached(tmp_path: Path, monkeypatch):
+def test_a_missing_bundle_says_how_to_get_it(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("ISAAC_EVAL_BUNDLE_DIR", raising=False)
-    monkeypatch.setenv("UNIDROID_CACHE_DIR", str(tmp_path / "empty-cache"))
-
-    fallback_dir = tmp_path / "nepher-cache" / "franka-tabletop-v11"
-    fallback_dir.mkdir(parents=True)
-    fake_nepher = types.ModuleType("nepher")
-    calls: list[tuple[str, str]] = []
-
-    def _fake_load_env(env_id: str, category: str = "manipulation"):
-        calls.append((env_id, category))
-        return types.SimpleNamespace(cache_path=fallback_dir)
-
-    fake_nepher.load_env = _fake_load_env
-    monkeypatch.setitem(sys.modules, "nepher", fake_nepher)
-
-    assert Path(resolve_bundle_path("franka-tabletop-v11")) == fallback_dir
-    assert calls == [("franka-tabletop-v11", "manipulation")]
+    monkeypatch.setenv("UNIDROID_CACHE_DIR", str(tmp_path))
+    with pytest.raises(udbench.BundleNotFound, match="udcli bench download"):
+        resolve_bundle_path("franka-tabletop-nowhere")
     assert resolve_bundle_path(None) == ""

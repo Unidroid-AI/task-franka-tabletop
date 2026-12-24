@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import torch
 from scipy.spatial import QhullError
 
+import isaaclab.sim as sim_utils
 from isaaclab.envs import ManagerBasedRLEnv
 
 from .. import geometry
@@ -18,11 +21,14 @@ from ..geometry import SURFACE_SLOT
 from ..predicates import task_progress
 from ..scenes.composer import load_scene, with_jitter, world_position
 from ..scenes.mixed import PARK_POSITION_M, SURFACE_ENTITY
+from ..scenes.clouds import ObjectCloud, sample_usd
+from ..spec import goals_of
 from ..success import CONTACT_FORCE_N, Contacts, note_placements, required_pairs, task_satisfied
 from .clips import RECORD_CAMERAS, TILE_HW, EpisodeClips, video_directory, write_clip
 from .clone import planned_worlds
-from .contact import fingers_touching, pair_forces
-from .robot import GRIPPER_CLOSED_RAD
+from .contact import SURFACE_PRIM, fingers_touching, pair_forces
+from .newton import newton_models
+from .robot import finger_target
 
 # A finished pose has to hold this long before the episode ends, so a one-step bump does not count.
 _SUCCESS_HOLD_S = 0.5
@@ -32,13 +38,12 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
     """Manager environment that records per-env success and holds finished envs."""
 
     def __init__(self, cfg, render_mode: str | None = None, **kwargs):
-        # A mixed stage has a different mesh per env at each object position. ``None`` for copies of one scene.
-        self._plan = getattr(cfg, "mixed_plan", None)
+        # Each env has its own mesh at each object position.
+        self._plan = cfg.mixed_plan
         if self._plan is None:
+            raise ValueError("the cfg has no stage; make it with franka_tabletop.env_cfg.build_cfg and a bundle")
+        with planned_worlds(self._plan), newton_models(cfg.physics_profile):
             super().__init__(cfg, render_mode, **kwargs)
-        else:
-            with planned_worlds(self._plan):
-                super().__init__(cfg, render_mode, **kwargs)
         if not getattr(self, "step_dt", None):
             self.step_dt = float(self.cfg.decimation) * float(self.cfg.sim.dt)
         count = self.num_envs
@@ -49,12 +54,14 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self._scenes = []
         self._instructions: list[str] = []
         self._hand_xyz: list[list[np.ndarray]] = [[] for _ in range(count)]
-        self._slots = tuple(getattr(cfg, "object_slots", ()))
-        self._own_slots = {slot: slot for slot in self._slots}
-        self._partners = dict(getattr(cfg, "pair_partners", None) or {})
+        self._slots = tuple(cfg.object_slots)
+        self._partners = dict(cfg.pair_partners or {})
         self._pairs: list[tuple[tuple[str, str], ...]] = []
         self._geometry: dict[tuple[str, int], geometry.AssetGeometry] = {}
         self._surface_geometry: dict[int, geometry.AssetGeometry] = {}
+        self._clouds: dict[tuple, ObjectCloud] = {}
+        # Slots per env that a stage names as a container. Only those need their decks counted.
+        self._containers: list[frozenset[str]] = []
         self._updated_at = -1
         self._latched = [{} for _ in range(count)]
         self._entered = [[] for _ in range(count)]
@@ -87,6 +94,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self._instructions = []
         self._hand_xyz = [[] for _ in range(self.num_envs)]
         self._pairs = []
+        self._containers = []
         self._updated_at = -1
         self._latched = [{} for _ in range(self.num_envs)]
         self._entered = [[] for _ in range(self.num_envs)]
@@ -102,12 +110,11 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
             episode_seed = int(getattr(job, "seed", seed or 1))
             task_id = getattr(job, "task_id", self.cfg.task_id)
             scene_id = getattr(job, "scene_id", self.cfg.scene_id)
-            if self._plan is not None:
-                # The stage was built for these scenes, env by env. Another job would find the wrong meshes.
-                planned = self.cfg.mixed_scenes[index]
-                if job is not None and (task_id, scene_id) != planned:
-                    raise ValueError(f"env {index} was built for {planned}, not for {(task_id, scene_id)}")
-                task_id, scene_id = planned
+            # The stage was built for these scenes, env by env. Another job would find the wrong meshes.
+            planned = self.cfg.mixed_scenes[index]
+            if job is not None and (task_id, scene_id) != planned:
+                raise ValueError(f"env {index} was built for {planned}, not for {(task_id, scene_id)}")
+            task_id, scene_id = planned
             published = load_scene(self.cfg.bundle_path, task_id, scene_id) if self.cfg.bundle_path else None
             if published is None:
                 raise FileNotFoundError(
@@ -119,6 +126,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
             if scene.spec is None:
                 raise ValueError(f"scene {scene.task_id} has no success block")
             self._pairs.append(required_pairs(scene.spec, anchors))
+            self._containers.append(_container_slots(scene.spec))
             spoken = scene.instruction or getattr(job, "instruction", "") or ""
             self._instructions.append(spoken)
             self._write_poses(index, scene)
@@ -131,7 +139,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         # The lockstep loop passes a numpy action. Lab 3 applies it as a tensor.
         if not isinstance(action, torch.Tensor):
             action = torch.as_tensor(np.asarray(action), dtype=torch.float32, device=self.device)
-        action = _snap_gripper(action)
+        action = _snap_gripper(action, self.cfg.physics_profile.gripper.squeeze_rad)
         result = super().step(action)
         self._capture_videos()
         self._record_hand()
@@ -204,7 +212,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
                     row.append([float(value) for value in placement.position_m])
                     continue
                 entity = self.scene[self._entity_name(index, placement.slot)]
-                pos = entity.data.root_pos_w[index].detach().cpu().numpy().reshape(3) - origin
+                pos = _host(entity.data.root_pos_w)[index].reshape(3) - origin
                 row.append(pos.tolist())
             rows.append(row)
         if not rows:
@@ -228,7 +236,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
             return
         self._updated_at = step
         touching_all = fingers_touching(self.scene, self.num_envs, self._slots)
-        forces = pair_forces(self.scene, self.num_envs, self._partners)
+        forces = pair_forces(self.scene, self._partners)
         frozen = self._frozen.detach().cpu().numpy()
         roots = self._root_poses()
         dt = self._control_dt()
@@ -296,7 +304,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
 
     def _origin_xyz(self, index: int) -> np.ndarray:
         if self._origins is None:
-            self._origins = self.scene.env_origins.detach().cpu().numpy().reshape(-1, 3)
+            self._origins = _host(self.scene.env_origins).reshape(-1, 3)
         return self._origins[index]
 
     def _root_poses(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -309,8 +317,6 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
 
     def _slot_names(self, index: int) -> dict[str, str]:
         """Scene slot of each body in env ``index`` mapped to the scene entity that holds it."""
-        if self._plan is None:
-            return self._own_slots
         return self._plan.slot_entities[index]
 
     def _entity_name(self, index: int, slot: str) -> str:
@@ -323,8 +329,6 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
                 continue
             entity = self.scene[self._entity_name(index, placement.slot)]
             self._write_root_pose(entity, index, world_position(placement.position_m, origin), placement.quat_wxyz)
-        if self._plan is None:
-            return
         # Unused positions wait above the robot. The work surface takes this scene's own pose.
         for name in self._plan.parked(index):
             self._write_root_pose(
@@ -337,14 +341,9 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         w, x, y, z = quat_wxyz
         pose = torch.tensor([[*position, x, y, z, w]], device=self.device, dtype=torch.float32)
         ids = torch.tensor([index], device=self.device)
-        if hasattr(entity, "write_root_pose_to_sim"):
-            entity.write_root_pose_to_sim(pose, env_ids=ids)
+        entity.write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)
         # Drop velocity left by the reset settle, so a posed object does not leave the table.
-        if hasattr(entity, "write_root_velocity_to_sim"):
-            entity.write_root_velocity_to_sim(
-                torch.zeros((1, 6), device=self.device, dtype=torch.float32),
-                env_ids=ids,
-            )
+        entity.write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), device=self.device), env_ids=ids)
 
     def _read_poses(self, index: int, scene, roots: dict[str, tuple[np.ndarray, np.ndarray]]) -> dict:
         """Pose [m], wxyz quaternion, and geometry per slot. An anchor and ``surface`` share the work surface."""
@@ -366,17 +365,13 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
                 "initial_pos": start[0],
                 "initial_quat": start[1],
             }
+            if placement.slot in self._containers[index]:
+                poses[placement.slot]["decks"] = self._cloud(index, placement.slot).decks(start[1])
         return poses
 
     def _surface_pose(self, index: int) -> dict:
         """Work-surface pose [m] in the env frame, with its geometry."""
-        if self._plan is None:
-            init = self.cfg.scene.surface.init_state
-            pos = init.pos
-            x, y, z, w = init.rot
-            quat = (w, x, y, z)
-        else:
-            pos, quat = self._plan.surface_poses[index]
+        pos, quat = self._plan.surface_poses[index]
         return {
             "pos": np.asarray(pos, dtype=np.float64).reshape(1, 3),
             "quat": np.asarray(quat, dtype=np.float64).reshape(1, 4),
@@ -387,53 +382,49 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
     def _body_geometry(self, index: int, placement) -> geometry.AssetGeometry:
         """Geometry of the mesh that env ``index`` spawned for ``placement``. Built once per mesh."""
         entity = self._entity_name(index, placement.slot)
-        if self._plan is None:
-            choice, sample = 0, 0
-        else:
-            choices = self._plan.choices[self._plan.entities.index(entity)]
-            choice = choices[index]
-            sample = next(env for env in range(self.num_envs) if choices[env] == choice)
+        choices = self._plan.choices[self._plan.entities.index(entity)]
+        choice = choices[index]
         key = (entity, choice)
         if key not in self._geometry:
-            path = f"/World/envs/env_{sample}/{entity}"
+            path = f"/World/envs/env_{choices.index(choice)}/{entity}"
             try:
-                self._geometry[key] = geometry.from_points(geometry.read_local_points(_usd_stage(), path))
+                self._geometry[key] = geometry.from_points(geometry.read_local_points(sim_utils.get_current_stage(), path))
             except (ValueError, QhullError):  # no mesh, or a mesh without volume
                 self._geometry[key] = geometry.from_box(placement.asset.size_m, warn=f"{placement.asset.name} ({path})")
         return self._geometry[key]
 
+    def _cloud(self, index: int, slot: str) -> ObjectCloud:
+        """Surface samples of the mesh that env ``index`` spawned for ``slot``. Taken once per mesh."""
+        position = self._plan.entities.index(self._entity_name(index, slot))
+        variant = self._plan.variants[position][self._plan.choices[position][index]]
+        key = (variant.usd, variant.scale)
+        if key not in self._clouds:
+            self._clouds[key] = sample_usd(Path(self.cfg.bundle_path) / variant.usd, variant.scale)
+        return self._clouds[key]
+
     def _surface(self, index: int) -> geometry.AssetGeometry:
         """Geometry of the work surface env ``index`` spawned. Built once per surface mesh."""
-        if self._plan is None:
-            choice, sample = 0, 0
-        else:
-            choices = self._plan.surface_choices
-            choice = choices[index]
-            sample = next(env for env in range(self.num_envs) if choices[env] == choice)
+        choice = self._plan.surface_choices[index]
         if choice not in self._surface_geometry:
-            points = geometry.read_local_points(_usd_stage(), f"/World/envs/env_{sample}/table")
+            sample = self._plan.surface_choices.index(choice)
+            path = f"/World/envs/env_{sample}/{SURFACE_PRIM}"
+            points = geometry.read_local_points(sim_utils.get_current_stage(), path)
             self._surface_geometry[choice] = geometry.from_points(points)
         return self._surface_geometry[choice]
 
 
-def _snap_gripper(action: torch.Tensor) -> torch.Tensor:
-    """Map a 0..1 gripper command to open (0) or closed (pi/4). Values above 0.5 close."""
+def _snap_gripper(action: torch.Tensor, squeeze_rad: float) -> torch.Tensor:
+    """Map a 0..1 gripper command to the finger target [rad] of an open or a closed gripper. Above 0.5 closes."""
     if action.shape[-1] != 8:
         return action
     action = action.clone()
-    closed = action[..., 7] > 0.5
-    action[..., 7] = torch.where(
-        closed,
-        torch.full_like(action[..., 7], GRIPPER_CLOSED_RAD),
-        torch.zeros_like(action[..., 7]),
-    )
+    action[..., 7] = finger_target((action[..., 7] > 0.5).to(action.dtype), squeeze_rad)
     return action
 
 
-def _usd_stage():
-    import omni.usd
-
-    return omni.usd.get_context().get_stage()
+def _container_slots(spec) -> frozenset[str]:
+    """Slots that a stage of ``spec`` names as the container of an ``in_container`` check."""
+    return frozenset(goal.target for goal in goals_of(spec.check) if goal.op == "in_container")
 
 
 def _host(values) -> np.ndarray:

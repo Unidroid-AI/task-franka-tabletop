@@ -11,13 +11,16 @@ robot's center plane, at (0.05, -0.57, 0.66) [m], with the same lens. The wrist
 camera is parented to the gripper base link. The front camera is the benchmark's
 viewport: 1.5 m in front of the robot and 1.0 m up, looking back at the table.
 It is recorded and is not sent to the brain. The env origin is the table
-surface, so these positions are not shifted up with the table. The exterior and
-wrist cameras render at 720x1280. A recording run writes the front, left exterior,
-and wrist views as one 720x1280 frame per shard, four by four cells of 180x320,
-and renders the front camera at that cell size.
+surface, so these positions are not shifted up with the table. OVRTX renders all
+cameras. The exterior and wrist cameras render at 720x1280 unless the brain asks
+for another size. A recording run writes the front, left exterior, and wrist views
+as one 720x1280 frame per shard, four by four cells of 180x320, and renders the
+front camera at that cell size.
 """
 
 from __future__ import annotations
+
+from isaaclab_ov.renderers import OVRTXRendererCfg
 
 import isaaclab.sim as sim_utils
 from isaaclab.sensors import CameraCfg, ContactSensorCfg
@@ -36,6 +39,7 @@ def exterior_left_camera() -> CameraCfg:
         height=720,
         width=1280,
         data_types=["rgb"],
+        renderer_cfg=OVRTXRendererCfg(),
         spawn=sim_utils.PinholeCameraCfg(**_EXTERIOR_LENS),
         offset=CameraCfg.OffsetCfg(
             pos=(0.05, 0.57, 0.66),
@@ -58,6 +62,7 @@ def exterior_right_camera() -> CameraCfg:
         height=720,
         width=1280,
         data_types=["rgb"],
+        renderer_cfg=OVRTXRendererCfg(),
         spawn=sim_utils.PinholeCameraCfg(**_EXTERIOR_LENS),
         offset=CameraCfg.OffsetCfg(
             pos=(0.05, -0.57, 0.66),
@@ -100,6 +105,7 @@ def front_camera() -> CameraCfg:
         height=720,
         width=1280,
         data_types=["rgb"],
+        renderer_cfg=OVRTXRendererCfg(),
         spawn=sim_utils.PinholeCameraCfg(**_FRONT_LENS),
         offset=CameraCfg.OffsetCfg(
             pos=(1.5, 0.0, 1.0),
@@ -118,6 +124,7 @@ def wrist_camera() -> CameraCfg:
         height=720,
         width=1280,
         data_types=["rgb"],
+        renderer_cfg=OVRTXRendererCfg(),
         spawn=sim_utils.PinholeCameraCfg(**_WRIST_LENS),
         offset=CameraCfg.OffsetCfg(
             pos=(0.011, -0.031, -0.074),

@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Instantaneous episode success, judged the way the reference benchmark judges it. Lengths are [m], forces [N].
+"""Instantaneous episode success. Lengths are [m], forces [N].
 
 An episode succeeds when a stateless predicate holds on the current state. ``inside`` requires every
 convex-hull vertex of the object to lie in the container's closed hull, so no part extends past a
@@ -12,6 +12,20 @@ compact object, and for a slender object requires a run of its centerline in the
 least the longer of its second edge and 35% of its length. Support and stacking read the contact
 forces between the two bodies. The only history is the first-placement step that ``in_order``
 compares. ``task_progress`` keeps the latched score that the planner reads.
+
+Every stage is at least as strict as the reference benchmark's, and stricter where that one accepts an
+outcome that does not do what the task says (:data:`SECURE_INSIDE_FRACTION` and the paragraphs below), so
+a success here is always a success there:
+
+* ``in_container`` also needs the object to be held by the container. In a container with one floor
+  and a rim, a share of a compact object's volume has to lie below the rim and within the walls. An
+  object higher up counts only on a pile of the container's contents, which the container does not
+  touch. So an object that rests on the rim, or leans on it from above, is not in the container.
+  Shelving, which has several decks, has to carry the object: it pushes the object up.
+* ``outside`` and ``outside_and_on_surface`` also need the container not to carry the object, so an
+  object that still rests on the rim is not out of it.
+* ``on_top`` and ``stacked`` also need the work surface not to carry the object, so an object that
+  leans on its support with one end on the table is not on top of it.
 
 A stage that names a reference also needs that reference to sit near the pose it had at reset, so
 toppling or shoving a shelf, bin, or bowl cannot satisfy it. A reference that another passing stage of
@@ -31,6 +45,7 @@ from .geometry import (
     centerline_inside_length,
     hull_center_in,
     hull_contained,
+    inside_fraction,
     rotation,
     world_box_center,
     world_box_corners,
@@ -56,8 +71,17 @@ FIXTURE_MOVE_M = 0.05
 FIXTURE_TURN_RAD = math.radians(15.0)
 # Longest box edge over the next one. At or above this, containment uses the centerline.
 SLENDER_EDGE_RATIO = 3.0
+SUCCESS_RULES = "strict-1"
+"""Name of these rules in a result. Change it with any change that can turn a success into a failure or back."""
+
 # Share of the long edge that must lie in the closed hull, unless the second edge is longer.
 SLENDER_INSIDE_FRACTION = 0.35
+# Share of an object's hull volume in the closed hull of a container with a rim (below the rim, within
+# the walls) from which the walls hold the object. An object on the rim has about none there.
+SECURE_INSIDE_FRACTION = 0.2
+# Decks (level surfaces across the footprint) from which a container is shelving. A pose table gives the
+# count under ``decks``; without it the container is taken to have one floor and a rim.
+SHELVING_DECKS = 2
 
 
 @dataclass(frozen=True)
@@ -116,8 +140,9 @@ def task_satisfied(
         poses: Slot to ``pos`` [m] ``[1, 3]``, ``quat`` (wxyz) ``[1, 4]``, ``geometry``
             (:class:`~.geometry.AssetGeometry`), ``anchor`` (true for a slot without a body), and
             ``initial_pos`` [m] ``[1, 3]`` and ``initial_quat`` (wxyz) ``[1, 4]`` of the reset pose.
-            A reference without the reset pose fails its stage. The work surface sits under
-            :data:`SURFACE_SLOT`.
+            A reference without the reset pose fails its stage. A container may give ``decks``, its
+            number of decks at the reset pose (:func:`~.geometry.deck_count`). The work surface sits
+            under :data:`SURFACE_SLOT`.
         contacts: Finger and pair contact of the env.
         first_placed: Slot to the step it was first placed. Read by ``in_order``.
         side: Overrides the default side of ``on_side``.
@@ -153,9 +178,13 @@ def required_pairs(
     for goal in goals_of(spec.check):
         partners = list(goal.contact)
         if goal.op in ("on_top", "stacked"):
-            partners.append(goal.target)
+            # The support, and the work surface, which must not carry the object.
+            partners += [goal.target, SURFACE_SLOT]
         elif goal.op == "outside_and_on_surface":
-            partners.append(goal.surface or SURFACE_SLOT)
+            partners += [goal.surface or SURFACE_SLOT, goal.target]
+        elif goal.op in ("outside", "in_container"):
+            # Whether the container carries the object: shelving has to, and a container left must not.
+            partners.append(goal.target)
         for partner in partners:
             pair = (goal.slot, SURFACE_SLOT if partner in anchors else partner)
             if pair not in pairs:
@@ -279,22 +308,30 @@ def _geometry(goal: Goal, state: _State) -> bool:
     if op == "inside":
         return _fully_inside(item, target)
     if op == "in_container":
-        return _contains(item, target, "planes_open_top")
+        return _contains(item, target, "planes_open_top") and _held_by(goal, state, item, target)
     if op == "enclosed":
         return _contains(item, target, "planes_full")
     if op == "outside":
-        return not _contains(item, target, "planes_open_top")
+        return not _contains(item, target, "planes_open_top") and not _carried_by(goal, state, goal.target)
     if op == "outside_and_on_surface":
-        surface = goal.surface or SURFACE_SLOT
-        return not _contains(item, target, "planes_open_top") and state.contacts.supported(
-            goal.slot, _body(state, surface)
+        surface = _body(state, goal.surface or SURFACE_SLOT)
+        return (
+            not _contains(item, target, "planes_open_top")
+            and state.contacts.supported(goal.slot, surface)
+            and (surface == _body(state, goal.target) or not _carried_by(goal, state, goal.target))
         )
     if op == "on_top":
         tolerance = FOOTPRINT_TOL_M if goal.tolerance is None else goal.tolerance
-        return state.contacts.supported(goal.slot, _body(state, goal.target)) and _in_footprint(item, target, tolerance)
+        return (
+            state.contacts.supported(goal.slot, _body(state, goal.target))
+            and _in_footprint(item, target, tolerance)
+            and not _on_work_surface(goal, state)
+        )
     if op == "stacked":
-        return state.contacts.pair_touch(goal.slot, _body(state, goal.target)) and (
-            _above(item, target, True, FOOTPRINT_TOL_M, 0.0) or _above(item, target, False, 0.0, 0.0)
+        return (
+            state.contacts.pair_touch(goal.slot, _body(state, goal.target))
+            and (_above(item, target, True, FOOTPRINT_TOL_M, 0.0) or _above(item, target, False, 0.0, 0.0))
+            and not _on_work_surface(goal, state)
         )
     if op == "on_side":
         return _on_side(item, target, goal.side or state.side, require_level=not goal.contact and not goal.detach)
@@ -309,6 +346,57 @@ def _geometry(goal: Goal, state: _State) -> bool:
         delta = np.abs(_center(item) - _center(target))[:2]
         return bool(np.all(delta <= tolerance))
     raise KeyError(f"unknown success predicate {op!r}")
+
+
+def _carried_by(goal: Goal, state: _State, slot: str) -> bool:
+    """Whether the body of ``slot`` pushes the object of ``goal`` up, so the object rests on it."""
+    return state.contacts.supported(goal.slot, _body(state, slot))
+
+
+def _on_work_surface(goal: Goal, state: _State) -> bool:
+    """Whether the work surface carries the object of ``goal``, whose support is another body."""
+    if _body(state, goal.target) == SURFACE_SLOT:
+        return False
+    return state.contacts.supported(goal.slot, SURFACE_SLOT)
+
+
+def _held_by(goal: Goal, state: _State, item: dict, container: dict) -> bool:
+    """Whether the container holds the object, beyond the object's center being over its opening.
+
+    Shelving has to carry the object. Any other container has a rim. A slender object already has a
+    run of its centerline in the closed hull. A compact object has at least
+    :data:`SECURE_INSIDE_FRACTION` of its volume there, or it lies on a pile of the contents, its center
+    over the opening: the container does not touch it, which that high up could only be its rim.
+    """
+    if container.get("anchor"):
+        return True
+    if int(container.get("decks", 1)) >= SHELVING_DECKS:
+        return _carried_by(goal, state, goal.target)
+    if _is_slender(item) or inside_share(item, container) >= SECURE_INSIDE_FRACTION:
+        return True
+    return not state.contacts.pair_touch(goal.slot, _body(state, goal.target))
+
+
+_SHARES: dict[tuple, float] = {}
+"""Results of :func:`inside_share` by geometry and pose. One step judges the same poses several times."""
+_SHARES_KEPT = 4096
+
+
+def inside_share(item: dict, container: dict) -> float:
+    """Share of the object's hull volume inside the container's closed hull, from two pose entries."""
+    geometry, planes = item["geometry"], container["geometry"].planes_full
+    poses = tuple(np.asarray(pose[key], dtype=np.float64).tobytes() for pose in (item, container) for key in ("pos", "quat"))
+    # The poses tell two bodies apart; the geometry sizes guard a pose shared by two meshes.
+    key = (id(geometry), id(planes), len(geometry.hull_vertices), len(planes), *poses)
+    share = _SHARES.get(key)
+    if share is None:
+        if len(_SHARES) >= _SHARES_KEPT:
+            _SHARES.clear()
+        share = inside_fraction(
+            geometry, _vec(item["pos"]), item["quat"], _vec(container["pos"]), container["quat"], planes
+        )
+        _SHARES[key] = share
+    return share
 
 
 def _vec(value) -> np.ndarray:

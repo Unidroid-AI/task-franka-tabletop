@@ -15,56 +15,28 @@ their bounds, and their poses for one episode.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
+
+from udbench import BundleNotFound, resolve
 
 from .catalog import ObjectAsset
 
 
-def _unwrap_manifest_dir(candidate: Path) -> Path:
-    if (candidate / "manifest.yaml").is_file():
-        return candidate
-    if candidate.is_dir():
-        children = [child for child in candidate.iterdir() if child.is_dir() and child.name != "__MACOSX"]
-        if len(children) == 1 and (children[0] / "manifest.yaml").is_file():
-            return children[0]
-    return candidate
-
-
 def resolve_bundle_path(env_id: str | None, explicit: str | Path | None = None) -> str:
-    """Resolve an extracted bundle directory without requiring ``nepher`` when local files exist.
+    """Directory of an extracted bundle: ``explicit``, else ``$ISAAC_EVAL_BUNDLE_DIR``, else ``env_id`` in the ``udcli`` cache.
 
-    Resolution order:
-    1. ``explicit`` path or ``$ISAAC_EVAL_BUNDLE_DIR``
-    2. ``${UNIDROID_CACHE_DIR:-${UNIDROID_HOME:-~/.unidroid}/bench-cache}/<env_id>/bundle``
-    3. ``nepher.load_env(env_id, category="manipulation")`` as a standalone fallback
+    ``""`` when none of the three is given.
 
-    Args:
-        env_id: Benchmark id used for the cache directory and the ``nepher`` fallback.
-        explicit: Extracted bundle directory. Overrides the environment and the cache.
-
-    Returns:
-        Absolute directory that contains ``manifest.yaml``, or ``""`` when no id and no
-        local path were given.
+    Raises:
+        udbench.BundleNotFound: ``env_id`` is not on this machine. The message says how to get it.
+        udbench.BundleError: The bundle that was found is invalid or has another id.
     """
-    raw = explicit or os.environ.get("ISAAC_EVAL_BUNDLE_DIR")
-    if raw:
-        return str(_unwrap_manifest_dir(Path(raw).expanduser().resolve()))
-    if not env_id:
-        return ""
-    cache_override = os.environ.get("UNIDROID_CACHE_DIR")
-    if cache_override:
-        cache_root = Path(cache_override).expanduser()
-    else:
-        home = Path(os.environ.get("UNIDROID_HOME", Path.home() / ".unidroid")).expanduser()
-        cache_root = home / "bench-cache"
-    cached = _unwrap_manifest_dir(cache_root / env_id / "bundle")
-    if (cached / "manifest.yaml").is_file():
-        return str(cached.resolve())
-    from nepher import load_env
-
-    loaded = load_env(env_id, category="manipulation")
-    return str(loaded.cache_path)
+    try:
+        return str(resolve(env_id, path=explicit).path)
+    except BundleNotFound:
+        if env_id is None and explicit is None:
+            return ""
+        raise
 
 
 def read_stage(bundle: str | Path) -> dict:
