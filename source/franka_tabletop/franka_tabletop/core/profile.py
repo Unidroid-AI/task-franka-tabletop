@@ -27,9 +27,10 @@ CLOSED_RAD = math.pi / 4
 
 @dataclass(frozen=True)
 class Solver:
-    substeps: int = 4
-    collide_every: int = 1
-    """Substeps between two collision passes."""
+    substeps: int = 3
+    collide_every: int = 3
+    """Substeps between two collision passes. One pass per physics step is enough: contacts exist before the surfaces
+    meet (:attr:`Contact.lookahead_m`)."""
     iterations: int = 100
     ls_iterations: int = 15
     impratio: float = 100.0
@@ -38,8 +39,8 @@ class Solver:
 
 @dataclass(frozen=True)
 class Contact:
-    response_s: float = 0.0042
-    """Time constant of a contact [s]. MuJoCo needs at least two substeps, which are 4.17 ms."""
+    response_s: float = 0.0056
+    """Time constant of a contact [s]. MuJoCo needs at least two substeps, which are 5.56 ms."""
     impedance: tuple[float, float] = (0.99, 0.999)
     """How firmly a contact is held, at the surface and further in. How deep the pads sink in grows with the grip force
     over the mass of the object. At (0.95, 0.99) that is over 1 mm for thin-walled ones."""
@@ -62,7 +63,7 @@ class Gripper:
     """Of the two outer knuckles [kg·m²]."""
     linkage_armature: float = 0.001
     """Of the inner knuckles [kg·m²]."""
-    coupling_s: float = 0.0042
+    coupling_s: float = 0.0056
     """Time constant of the couplings between the finger joints [s]."""
     coupling_impedance: tuple[float, float] = (0.95, 0.99)
 
