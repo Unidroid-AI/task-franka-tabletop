@@ -46,7 +46,7 @@ from .scenes.bundle import (
 )
 from .scenes.composer import scene_spec
 from .scenes.layout import read_scene
-from .scenes.mixed import SURFACE_ENTITY, ObjectVariant, plan_mixed
+from .scenes.mixed import SURFACE_ENTITY, MixedPlan, ObjectVariant, plan_mixed
 from .success import SUCCESS_RULES
 
 # The brain is commanded at this rate whatever physics rate the benchmark declares.
@@ -266,7 +266,14 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
         ground = stage["ground"]
         cfg.scene.plane.spawn = cfg.scene.plane.spawn.replace(visible=bool(ground.get("visible", False)))
         cfg.scene.plane.init_state = cfg.scene.plane.init_state.replace(pos=tuple(ground["pos"]))
-    _mount_objects(cfg, bundle, stage, payloads)
+    plan = mount_stage(cfg.scene, bundle, stage, payloads, cfg.physics_profile)
+    cfg.object_slots = plan.entities
+    cfg.mixed_plan = plan
+    envs = [
+        (scene_spec(task, item), _anchors(item), plan.slot_entities[env])
+        for env, ((task, _scene), item) in enumerate(zip(cfg.mixed_scenes, payloads))
+    ]
+    _mount_pair_sensors(cfg, envs)
 
 
 def _scene_payload(bundle: Path, task_id: str, scene_id: str) -> dict:
@@ -328,17 +335,19 @@ def _body(prim_path: str, position, quat_wxyz, assets: list) -> RigidObjectCfg:
     )
 
 
-def _mount_objects(cfg: TabletopBenchmarkEnvCfg, bundle: Path, stage: dict, payloads: list[dict]) -> None:
+def mount_stage(
+    scene: TabletopSceneCfg, bundle: Path, stage: dict, payloads: list[dict], profile: PhysicsProfile
+) -> MixedPlan:
     """Mount one body per object position and one for the work surface, each with a mesh per env.
 
-    The finger filters name the positions, so every env has the same filter count. The cloner
-    gets one world per env from :class:`~franka_tabletop.core.clone.planned_worlds`.
+    The finger filters name the positions, so every env has the same filter count. Create the scene inside
+    :class:`~franka_tabletop.core.clone.planned_worlds` of the returned plan, which gives the cloner one world per env.
+    The benchmark generator checks its scenes with this too, so they are certified as the brain will meet them.
     """
     from isaaclab_newton.cloner import NewtonReplicateContext
 
-    scene = cfg.scene
     plan = plan_mixed(payloads, stage)
-    collision = contact_props(cfg.physics_profile)
+    collision = contact_props(profile)
     for name, variants, (position, quat) in zip(plan.entities, plan.variants, plan.start_poses, strict=True):
         spawns = [_variant_spawn(bundle, variant, collision) for variant in variants]
         setattr(scene, name, _body("{ENV_REGEX_NS}/" + name, position, quat, spawns))
@@ -350,15 +359,9 @@ def _mount_objects(cfg: TabletopBenchmarkEnvCfg, bundle: Path, stage: dict, payl
     ]
     scene.surface = _body(scene.surface.prim_path, *plan.surface_poses[0], spawns)
     filters = ["{ENV_REGEX_NS}/" + name for name in plan.entities]
-    scene.gripper_left.filter_prim_paths_expr = filters
-    scene.gripper_right.filter_prim_paths_expr = filters
-    cfg.object_slots = plan.entities
-    cfg.mixed_plan = plan
-    envs = [
-        (scene_spec(task, item), _anchors(item), plan.slot_entities[env])
-        for env, ((task, _scene), item) in enumerate(zip(cfg.mixed_scenes, payloads))
-    ]
-    _mount_pair_sensors(cfg, envs)
+    for sensor in (scene.gripper_left, scene.gripper_right):
+        if sensor is not None:
+            sensor.filter_prim_paths_expr = filters
     # Every env owns its meshes, so physics cannot copy env 0. The claim only keeps the cloner on
     # its heterogeneous path; planned_worlds supplies the actual worlds.
     scene.replicate_physics = False
@@ -369,6 +372,7 @@ def _mount_objects(cfg: TabletopBenchmarkEnvCfg, bundle: Path, stage: dict, payl
     for name, asset in list(vars(scene).items()):
         if isinstance(asset, AssetBaseCfg) and "{ENV_REGEX_NS}" in asset.prim_path:
             setattr(scene, name, asset.replace(cloning_contexts=contexts))
+    return plan
 
 
 def _drop_unused_cameras(cfg: TabletopBenchmarkEnvCfg, observation: dict | None) -> None:
