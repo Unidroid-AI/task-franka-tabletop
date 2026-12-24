@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
@@ -22,6 +23,13 @@ OPEN_TOP_THRESHOLD = 0.7
 
 SURFACE_SLOT = "surface"
 """Reserved slot of the work surface. A task slot of this name is not allowed."""
+
+_ROUNDING_M = 1e-6
+"""Slack [m] of the shortcuts in :func:`hull_contained`. The simulator's float32 quaternions are unit only to
+about 1e-7, which moves a tabletop-sized point by up to about 1e-7 m."""
+
+_VERTEX_BLOCK = 256
+"""Hull vertices tested at once, so the product with thousands of planes stays small."""
 
 _CORNER_SIGNS = np.array([[sx, sy, sz] for sx in (-1.0, 1.0) for sy in (-1.0, 1.0) for sz in (-1.0, 1.0)])
 
@@ -48,6 +56,11 @@ class AssetGeometry:
     planes_full: np.ndarray
     planes_open_top: np.ndarray
     from_mesh: bool = True
+
+    @cached_property
+    def hull_radius(self) -> float:
+        """Largest distance [m] from ``hull_center`` to a hull vertex."""
+        return float(np.linalg.norm(self.hull_vertices - self.hull_center, axis=1).max())
 
 
 def open_top_planes(planes: np.ndarray, axis: int = 2, threshold: float = OPEN_TOP_THRESHOLD) -> np.ndarray:
@@ -180,13 +193,30 @@ def hull_contained(item: AssetGeometry, item_pos, item_quat, container_pos, cont
     """Whether every convex-hull vertex of ``item`` is inside the polytope ``planes``.
 
     The container polytope is convex, so this is the whole object. A vertex on a face counts.
+    ``planes`` have unit normals.
+
+    A detailed mesh has thousands of hull vertices and planes, and the success check runs several times
+    per env and step. Two shortcuts skip most of the vertex-plane products without changing the answer.
+    The hull center is a mean of the vertices, so a center outside means a vertex outside. A plane
+    further than :attr:`AssetGeometry.hull_radius` from a center on its inner side cannot cut the item.
     """
     if len(item.hull_vertices) == 0 or len(planes) == 0:
         return False
-    world = to_world(item_pos, item_quat, item.hull_vertices)
     origin = np.asarray(container_pos, dtype=np.float64).reshape(3)
-    local = (world - origin) @ rotation(container_quat)
-    return bool(np.max(local @ planes[:, :3].T + planes[:, 3]) <= 0.0)
+    to_container = rotation(container_quat)
+    center = (to_world(item_pos, item_quat, item.hull_center) - origin) @ to_container
+    distance = planes[:, :3] @ center + planes[:, 3]
+    if np.max(distance) > _ROUNDING_M:
+        return False
+    near = planes[distance > -item.hull_radius - _ROUNDING_M]
+    if len(near) == 0:
+        return True
+    local = (to_world(item_pos, item_quat, item.hull_vertices) - origin) @ to_container
+    normals, offsets = near[:, :3].T, near[:, 3]
+    return all(
+        np.max(local[start : start + _VERTEX_BLOCK] @ normals + offsets) <= 0.0
+        for start in range(0, len(local), _VERTEX_BLOCK)
+    )
 
 
 def box_extents(geometry: AssetGeometry) -> np.ndarray:
