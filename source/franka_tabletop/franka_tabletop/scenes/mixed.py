@@ -11,7 +11,7 @@ of an env is the ``k``-th placed object of its scene file, anchors excluded. An 
 objects parks a small kinematic stand-in above the robot at its unused positions. The work
 surface is a kinematic body that works the same way, so its pose can differ per env.
 
-Nothing here imports Isaac Sim, so the plan can be built and tested without a GPU.
+Nothing here imports the simulator, so the plan can be built and tested without a GPU.
 """
 
 from __future__ import annotations

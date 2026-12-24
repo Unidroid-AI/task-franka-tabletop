@@ -11,7 +11,7 @@ rate per tag. Tags are informational: they never change an episode, a seed or th
 This module reads the scene file only (the ``background``, the ``success`` block and the ``placements``), wherever
 the bundle's schema puts it (see :mod:`franka_tabletop.scenes.layout`). It must stay free of Isaac, torch and the
 rest of this package, :mod:`~franka_tabletop.scenes.layout` aside, so that the evaluation orchestrator, which never
-starts Isaac Sim, can import it.
+starts the simulator, can import it.
 
 ======================  ==================================================================================
 Axis                    Levels and rule

@@ -12,8 +12,7 @@
 
 A Unidroid challenge environment for NVIDIA Isaac Lab. Franka, Robotiq 2F-85, 8-D joint positions.
 
-[![Isaac Sim](https://img.shields.io/badge/IsaacSim-6.1-silver.svg)](https://docs.omniverse.nvidia.com/isaacsim/latest/overview.html)
-[![Isaac Lab](https://img.shields.io/badge/IsaacLab-3.0-silver)](https://isaac-sim.github.io/IsaacLab)
+[![Isaac Lab](https://img.shields.io/badge/IsaacLab-3.1-silver)](https://isaac-sim.github.io/IsaacLab)
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://docs.python.org/3/whatsnew/3.12.html)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
@@ -28,10 +27,10 @@ environment a Unidroid Franka tabletop submission is scored on.
 
 | | |
 |---|---|
-| **Simulator** | NVIDIA Isaac Sim 6.1 + Isaac Lab 3.0 |
+| **Simulator** | Isaac Lab 3.1 with Newton (MJWarp) physics and OVRTX rendering. Isaac Sim is not needed |
 | **Action** | 8 values: 7 absolute arm joints [rad] and a gripper command |
 | **Rates** | Physics 120 Hz, commands every 8 steps (15 Hz) |
-| **Cameras to brain** | `cam_exterior_left`, `cam_exterior_right`, `cam_wrist` at 720×1280 |
+| **Cameras to brain** | `cam_exterior_left`, `cam_exterior_right`, `cam_wrist`, at the size the brain asks for (720×1280 by default) |
 | **Success** | The task predicate holds for 0.5 s |
 | **Eval** | [isaac-eval](https://github.com/Unidroid-AI/isaac-eval) with `configs/task-franka-tabletop.yaml` |
 
@@ -39,14 +38,15 @@ environment a Unidroid Franka tabletop submission is scored on.
 
 | Key | Shape | Unit |
 |---|---|---|
-| `cam_exterior_left`, `cam_exterior_right`, `cam_wrist` | `[N, 720, 1280, 3]` uint8 | image |
+| `cam_exterior_left`, `cam_exterior_right`, `cam_wrist` | `[N, H, W, 3]` uint8 | image |
 | `joint_pos` | `[N, 7]` | rad |
 | `gripper_pos` | `[N, 1]` | 0 open, 1 closed |
 | `eef_pose` | `[N, 7]` | m and wxyz quaternion, robot-root frame |
 | instruction | string per env | passed at episode start |
 
 The two exterior cameras are the same over-shoulder view from opposite sides. `cam_wrist` looks out from the gripper.
-`cam_front` is recorded for review only and is not sent to the brain.
+`cam_front` is recorded for review only and is not sent to the brain. A brain chooses its cameras and their size with
+`cameras` and `image_hw` in its observation request; the images are rendered at that size.
 
 The reference brain resizes the left exterior and wrist views to 180×320 and converts a relative action chunk to
 absolute joint targets (horizon 8).
@@ -56,11 +56,20 @@ Mounting `/output/videos` writes `front_<job_id>.mp4`, `exterior_left_<job_id>.m
 
 ## Task
 
-Gym id: `Unidroid-FrankaTabletop-Envhub-Play-v0`, discovered by `./isaaclab.sh` through the `isaaclab.tasks` entry point.
+Gym id: `Unidroid-FrankaTabletop-Envhub-Play-v0`, found by Isaac Lab through the `isaaclab.tasks` entry point.
 
 The phase bundle supplies each scene and instruction. Later phases use other bundles with different seeds, layouts and
-wording. The bundle is, in order: the `bundle_path` argument or `ISAAC_EVAL_BUNDLE_DIR`, then
-`~/.unidroid/bench-cache/<env_id>/bundle`, then the EnvHub download.
+wording. The bundle is, in order: the `bundle_path` argument, `ISAAC_EVAL_BUNDLE_DIR`, then the `udcli` cache
+(`udcli bench download <env_id>`). [`udbench`](https://pypi.org/project/udbench/) finds and checks it.
+
+The benchmark sets the physics in the `physics` block of `assets/stage.json`. A benchmark without
+`engine: newton-mjwarp` was made for PhysX and is refused: its scenes were settled there and its scores belong to it.
+
+### Success rules
+
+The rules are the ones of [task-franka-tabletop-rl](https://github.com/Unidroid-AI/task-franka-tabletop-rl): an object
+that hangs on a container's rim, leans on its outside or lies on the wrong shelf does not count as placed.
+Scores are therefore not comparable with those of the PhysX version of this task.
 
 The `schema` key of the bundle's `manifest.yaml` says where each scene file is:
 
@@ -81,11 +90,24 @@ scoring, and imports neither Isaac nor torch. The thresholds are constants in `a
 
 ## Install
 
-Inside an Isaac Lab 3.0 environment:
+Inside an Isaac Lab 3.1 environment with its `ov` extra:
 
 ```bash
 pip install -e .
 ```
+
+Collision fields and point samples are cached in `~/.cache/franka_tabletop`, or in `$FRANKA_TABLETOP_CACHE_DIR`.
+
+## Code shared with the planner task
+
+The robot, physics profile, solver settings and success rules are copies of modules in `task-franka-tabletop-rl`. Change
+them there, then copy them:
+
+```bash
+PLANNER_TASK_DIR=../task-franka-tabletop-rl python scripts/sync_shared.py
+```
+
+`tests/test_shared_modules.py` fails when a copy is out of date.
 
 ## License
 
