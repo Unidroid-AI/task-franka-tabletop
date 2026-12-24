@@ -111,6 +111,7 @@ def newton_models(profile: PhysicsProfile = DEFAULT) -> Iterator[None]:
                 builder.shape_material_mu_torsional = [profile.contact.torsion_m] * builder.shape_count
             else:
                 _mesh_primitives(builder, profile.shapes)
+                builder.shape_material_mu_rolling = [profile.contact.rolling_m] * builder.shape_count
         return builders
 
     def whole_mesh(mesh):

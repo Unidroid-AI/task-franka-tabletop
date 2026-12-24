@@ -47,6 +47,9 @@ class Contact:
     torsion_m: float = 0.005
     """Friction against twisting, as a radius [m]. The pads are rubber and touch over an area. Without it a hammer or
     a coffee pot held off its center turns in the grip."""
+    rolling_m: float = 0.0005
+    """Resistance to rolling between objects and what they lie on, as a radius [m]. Without it a can or a bottle that
+    was laid down rolls away by itself."""
     lookahead_m: float = 0.005
     """Surfaces that would meet within the step are slowed down from this distance on [m]. A pad moves up to 1 mm per
     substep and is otherwise through a thin wall before a contact exists."""

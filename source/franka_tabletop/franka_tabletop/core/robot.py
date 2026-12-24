@@ -47,11 +47,14 @@ ARM_DRIVE = {"stiffness": 400.0, "damping": 80.0, "armature": 0.1}
 shoulder singularity (panda_joint2 near 0) and oscillates for seconds around a fixed target."""
 
 
-def contact_props(profile: PhysicsProfile, **mujoco) -> list:
-    """Collision settings of the robot and of every object. ``mujoco`` adds to the MuJoCo part."""
+def contact_props(profile: PhysicsProfile, condim: int = 6, **mujoco) -> list:
+    """Collision settings of the robot and of every object. ``mujoco`` adds to the MuJoCo part.
+
+    Contacts resist sliding and twisting with a ``condim`` of 4, and rolling too with 6.
+    """
     contact = profile.contact
     solver = MujocoCollisionCfg(
-        solref=(contact.response_s, 1.0), solimp=(*contact.impedance, *SOLIMP_SHAPE), condim=4, **mujoco
+        solref=(contact.response_s, 1.0), solimp=(*contact.impedance, *SOLIMP_SHAPE), condim=condim, **mujoco
     )
     return [sim_utils.UsdPhysicsCollisionCfg(), solver]
 
@@ -76,7 +79,7 @@ def franka_2f85(profile: PhysicsProfile = DEFAULT):
             variants=None,
             activate_contact_sensors=True,
             # The robot decides the friction of what it holds.
-            collision_props={"/.*": contact_props(profile, priority=1)},
+            collision_props={"/.*": contact_props(profile, condim=4, priority=1)},
             articulation_props=[NewtonArticulationCfg(self_collision_enabled=False)],
         ),
         actuators={
