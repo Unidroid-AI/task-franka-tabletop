@@ -80,7 +80,8 @@ def newton_mjwarp_cfg(profile: PhysicsProfile = DEFAULT) -> NewtonCfg:
         collision_cfg=NewtonCollisionPipelineCfg(
             broad_phase="sap",
             rigid_contact_max=1048576,
-            max_triangle_pairs=33554432,
+            # Of the whole scene. Exact repeats (``deterministic``) allow no more. 120 cluttered envs used 77,000.
+            max_triangle_pairs=1048575,
             speculative_contact_gap_max=profile.contact.lookahead_m,
             # Unused objects are all parked at one point, and fixed objects stand on the fixed table.
             include_static_kinematic_pairs=False,
