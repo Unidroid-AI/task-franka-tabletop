@@ -82,7 +82,7 @@ def finger_contact(name: str) -> ContactSensorCfg:
     return ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*" + name,
         update_period=0.0,
-        history_length=1,
+        history_length=0,  # with a history, the sensor would be computed at every physics step
         filter_prim_paths_expr=[],
     )
 
@@ -92,7 +92,7 @@ def pair_contact(entity: str, partner_paths: list[str]) -> ContactSensorCfg:
     return ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/" + entity,
         update_period=0.0,
-        history_length=1,
+        history_length=0,  # with a history, the sensor would be computed at every physics step
         filter_prim_paths_expr=partner_paths,
     )
 

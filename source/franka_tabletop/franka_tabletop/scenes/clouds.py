@@ -59,7 +59,11 @@ class ObjectCloud:
         return self.hull_vertices.max(axis=0)
 
     def asset_geometry(self) -> geometry.AssetGeometry:
-        """Success-check geometry, identical to the tracker's mesh-based geometry."""
+        """Success-check geometry, identical to the tracker's mesh-based geometry. Built once."""
+        return self._asset_geometry
+
+    @cached_property
+    def _asset_geometry(self) -> geometry.AssetGeometry:
         return geometry.from_points(self.hull_vertices)
 
     def decks(self, quat_wxyz) -> int:
