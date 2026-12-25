@@ -25,6 +25,9 @@ OPEN_TOP_THRESHOLD = 0.7
 _HULL_MARGIN = 1e-9
 """Slack [m] of the box bound in :func:`hull_contained`, far above float rounding of the planes."""
 
+_CENTER_MARGIN = 1e-9
+"""Slack [m] of the center test in :func:`hull_contained`, for float rounding."""
+
 _HULL_CHUNK = 256
 """Planes tested per vertex product in :func:`hull_contained`."""
 
@@ -219,11 +222,13 @@ def world_box_center(geometry: AssetGeometry, pos, quat_wxyz) -> np.ndarray:
     return to_world(pos, quat_wxyz, geometry.box_center)
 
 
-def hull_center_in(item: AssetGeometry, item_pos, item_quat, container_pos, container_quat, planes: np.ndarray) -> bool:
-    """Whether the item's hull center is inside the polytope ``planes`` of the container."""
+def hull_center_in(
+    item: AssetGeometry, item_pos, item_quat, container_pos, container_quat, planes: np.ndarray, margin: float = 0.0
+) -> bool:
+    """Whether the item's hull center is inside the polytope ``planes`` of the container, give or take ``margin`` [m]."""
     point = to_world(item_pos, item_quat, item.hull_center)
     local = rotation(container_quat).T @ (point - np.asarray(container_pos, dtype=np.float64).reshape(3))
-    return bool(np.max(planes[:, :3] @ local + planes[:, 3]) <= 0.0)
+    return bool(np.max(planes[:, :3] @ local + planes[:, 3]) <= margin)
 
 
 def hull_contained(item: AssetGeometry, item_pos, item_quat, container_pos, container_quat, planes: np.ndarray) -> bool:
@@ -233,9 +238,12 @@ def hull_contained(item: AssetGeometry, item_pos, item_quat, container_pos, cont
     """
     if len(item.hull_vertices) == 0 or len(planes) == 0:
         return False
-    world = to_world(item_pos, item_quat, item.hull_vertices)
     origin = np.asarray(container_pos, dtype=np.float64).reshape(3)
-    local = (world - origin) @ rotation(container_quat)
+    # The center is a mix of the vertices, so a plane it violates is violated by a vertex as well. This one
+    # point settles most calls: a body that stands somewhere else.
+    if not hull_center_in(item, item_pos, item_quat, container_pos, container_quat, planes, _CENTER_MARGIN):
+        return False
+    local = (to_world(item_pos, item_quat, item.hull_vertices) - origin) @ rotation(container_quat)
     # The hull lies inside the item's box, so the box corners bound each plane's largest value. A plane
     # whose bound is clearly negative cannot be violated. The rest are tried worst bound first, in
     # chunks, so a part that sticks out stops after the first chunk. The result is exact.
