@@ -37,6 +37,7 @@ from .core.sensors import (
 )
 from .core.terminations import task_success
 from .geometry import SURFACE_SLOT
+from .paths import packaged_asset
 from .scenes.bundle import (
     read_stage,
     resolve_background,
@@ -89,7 +90,7 @@ class TabletopSceneCfg(InteractiveSceneCfg):
     gripper_right = finger_contact("right_inner_finger")
     plane = AssetBaseCfg(
         prim_path="/World/GroundPlane",
-        spawn=sim_utils.GroundPlaneCfg(visible=False),
+        spawn=sim_utils.GroundPlaneCfg(usd_path=packaged_asset("fixtures", "ground_plane.usda"), visible=False),
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, -0.697)),
     )
     light = AssetBaseCfg(

@@ -1,0 +1,26 @@
+#usda 1.0
+(
+    customLayerData = {
+        string purpose = "Endless ground plane without a picture. Isaac Lab's default is downloaded at start, and an evaluation has no network."
+    }
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "World" (
+    kind = "component"
+)
+{
+    def Xform "GroundPlane"
+    {
+        def Plane "CollisionPlane" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            uniform token axis = "Z"
+            uniform token purpose = "guide"
+            token visibility = "invisible"
+        }
+    }
+}

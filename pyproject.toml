@@ -28,4 +28,4 @@ where = ["source/franka_tabletop"]
 include = ["franka_tabletop*"]
 
 [tool.setuptools.package-data]
-franka_tabletop = ["assets/robots/*"]
+franka_tabletop = ["assets/robots/*", "assets/fixtures/*"]
