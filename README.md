@@ -46,7 +46,8 @@ environment a Unidroid Franka tabletop submission is scored on.
 
 The two exterior cameras are the same over-shoulder view from opposite sides. `cam_wrist` looks out from the gripper.
 `cam_front` is recorded for review only and is not sent to the brain. A brain chooses its cameras and their size with
-`cameras` and `image_hw` in its observation request; the images are rendered at that size.
+`cameras` and `image_hw` in its observation request. The images are rendered twice as large per side, at most
+720×1280, and shrunk to that size, because a small image drawn directly shows noise that a policy reacts to.
 
 The reference brain resizes the left exterior and wrist views to 180×320 and converts a relative action chunk to
 absolute joint targets (horizon 8).

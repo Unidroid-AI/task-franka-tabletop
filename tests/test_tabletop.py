@@ -938,7 +938,8 @@ def test_a_recording_run_renders_the_front_camera_at_one_grid_cell(monkeypatch):
     assert (cfg.scene.cam_exterior_left.height, cfg.scene.cam_exterior_left.width) == (720, 1280)
     assert cfg.scene.cam_exterior_right is None
     small = build_cfg(observation={"cameras": ["cam_wrist"], "image_hw": [126, 224]})
-    assert (small.scene.cam_wrist.height, small.scene.cam_wrist.width) == (126, 224)
+    assert (small.scene.cam_wrist.height, small.scene.cam_wrist.width) == (252, 448)
+    assert small.observation_image_hw == (126, 224)
     assert (small.scene.cam_front.height, small.scene.cam_front.width) == TILE_HW
 
     monkeypatch.setattr("franka_tabletop.env_cfg.video_directory", lambda: None)
@@ -1231,6 +1232,35 @@ def test_observation_spec_keeps_the_declared_cameras_in_observation_order():
         requested_cameras({"cameras": ["cam_front"]})
     with pytest.raises(ValueError):
         requested_image_hw({"image_hw": [0, 320]})
+
+
+def test_a_camera_renders_larger_than_asked_within_full_size():
+    from franka_tabletop.core.observation_spec import render_hw
+
+    assert render_hw((126, 224), 4) == (504, 896)
+    assert render_hw((224, 224), 4) == (672, 672)
+    assert render_hw((180, 320), 4) == (720, 1280)
+    assert render_hw((720, 1280), 4) == (720, 1280)
+    assert render_hw((1080, 1920), 4) == (1080, 1920)
+
+
+def test_the_cameras_of_an_observation_render_together():
+    from types import SimpleNamespace
+
+    from franka_tabletop.core.observations import render_cameras
+
+    calls = []
+
+    class Camera:
+        supports_batch_update = True
+
+        @staticmethod
+        def update_batch(cameras, dt):
+            calls.append((len(cameras), dt))
+
+    env = SimpleNamespace(scene={"a": Camera(), "b": Camera()}, physics_dt=0.01)
+    render_cameras(env, ("a", "b"), frames=2)
+    assert calls == [(2, 0.0), (2, 0.01)]
 
 
 def test_tile_grid_places_env_zero_at_the_top_left():

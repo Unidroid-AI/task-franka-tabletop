@@ -27,6 +27,21 @@ from .robot import ARM_JOINTS
 _TOOL_OFFSET_XYZW = (0.5, -0.5, -0.5, 0.5)
 
 
+def render_cameras(env, names, frames: int = 1) -> None:
+    """Render the cameras ``names`` of the current state together, ``frames`` times.
+
+    OVRTX draws every camera whenever one is read, so reading two cameras one after the other renders the scene twice.
+    It also builds an image up over several frames. A brain looks once per action chunk, and by then the scene has moved
+    so far that a single frame still shows noise and traces of the last look.
+    """
+    cameras = [env.scene[name] for name in names]
+    if not cameras or not all(getattr(camera, "supports_batch_update", False) for camera in cameras):
+        return
+    for frame in range(max(1, int(frames))):
+        # A time step above zero marks the images as old. The first pass only draws what the last step made old.
+        type(cameras[0]).update_batch(cameras, env.physics_dt if frame else 0.0)
+
+
 def camera_rgb(env, sensor_name: str) -> torch.Tensor:
     """RGB image from a scene camera, shape [N, H, W, C]."""
     image = env.scene[sensor_name].data.output["rgb"]
@@ -82,6 +97,7 @@ def pack_numpy(env) -> dict:
     """
     cameras = getattr(env.cfg, "observation_cameras", OBSERVATION_CAMERAS)
     size = getattr(env.cfg, "observation_image_hw", None)
+    render_cameras(env, cameras, getattr(env.cfg, "observation_frames", 1))
     packed = {name: resize_rgb(camera_rgb(env, name), size).detach().cpu().numpy() for name in cameras}
     packed["joint_pos"] = joint_pos(env).detach().cpu().numpy()
     packed["gripper_pos"] = gripper_pos(env).detach().cpu().numpy()

@@ -23,7 +23,13 @@ from isaaclab.utils import configclass
 from .core.clips import TILE_HW, video_directory
 from .core.contact import SURFACE_PRIM, contact_partners, pair_sensor_name
 from .core.newton import newton_mjwarp_cfg
-from .core.observation_spec import OBSERVATION_CAMERAS, requested_cameras, requested_image_hw, unused_cameras
+from .core.observation_spec import (
+    OBSERVATION_CAMERAS,
+    render_hw,
+    requested_cameras,
+    requested_image_hw,
+    unused_cameras,
+)
 from .core.observations import camera_rgb, eef_pose, gripper_pos, joint_pos
 from .core.profile import DEFAULT, ENGINE, PhysicsProfile, read_profile
 from .core.robot import ARM_JOINTS, FINGER_JOINT, contact_props, franka_2f85
@@ -184,6 +190,8 @@ class TabletopBenchmarkEnvCfg(ManagerBasedRLEnvCfg):
     """Cameras sent to the brain. :func:`build_cfg` narrows this to what the brain declares."""
     observation_image_hw: tuple[int, int] | None = None
     """Image size [pixels] sent to the brain as (height, width). ``None`` keeps the rendered size."""
+    observation_frames: int = 2
+    """Frames the renderer spends on each observation. See :func:`~.core.observations.render_cameras`."""
 
     def __post_init__(self) -> None:
         # 120 Hz physics, command every 8 steps: 15 Hz. One step is 1/15 s.
@@ -384,7 +392,8 @@ def _drop_unused_cameras(cfg: TabletopBenchmarkEnvCfg, observation: dict | None)
     """Do not spawn, render, or observe a camera that nothing reads.
 
     A recording run keeps the front, left exterior, and wrist cameras. The front camera
-    renders one cell of the shard grid. The others render at the size the brain reads.
+    renders one cell of the shard grid. The others render larger than the brain reads,
+    see :func:`~.core.observation_spec.render_hw`.
     """
     if observation is not None:
         # A brain reads images through pack_numpy on capture steps only. The observation
@@ -403,7 +412,7 @@ def _drop_unused_cameras(cfg: TabletopBenchmarkEnvCfg, observation: dict | None)
         for name in OBSERVATION_CAMERAS:
             camera = getattr(cfg.scene, name)
             if camera is not None:
-                camera.height, camera.width = size
+                camera.height, camera.width = render_hw(size)
     if recording:
         cfg.scene.cam_front.height, cfg.scene.cam_front.width = TILE_HW
 

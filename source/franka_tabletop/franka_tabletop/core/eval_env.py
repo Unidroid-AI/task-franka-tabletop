@@ -167,7 +167,9 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
     def _capture_videos(self) -> None:
         if not self._videos.active:
             return
-        from .observations import camera_rgb, resize_rgb
+        from .observations import camera_rgb, render_cameras, resize_rgb
+
+        render_cameras(self, [sensor for sensor, _ in RECORD_CAMERAS])
 
         # One cell of the 4x4 grid. The left and wrist cameras still render at full size for the brain.
         for sensor, prefix in RECORD_CAMERAS:
