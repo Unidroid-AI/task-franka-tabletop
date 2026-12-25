@@ -38,3 +38,16 @@ def test_the_scene_names_no_file_on_a_server():
     assert [entry for entry in found if "://" in entry[1] and "visualizer_cfg" not in entry[0]] == []
     plane = scene.plane.spawn
     assert Path(plane.usd_path).is_file() and not plane.visible
+
+
+def test_no_shipped_file_needs_a_server():
+    from pxr import Sdf, UsdUtils
+
+    import franka_tabletop
+
+    files = sorted((Path(franka_tabletop.__file__).parent / "assets").rglob("*.usd*"))
+    assert files
+    online = []
+    for file in files:
+        UsdUtils.ModifyAssetPaths(Sdf.Layer.OpenAsAnonymous(str(file)), lambda path: online.append(path) or path)
+    assert [path for path in online if "://" in path] == []
