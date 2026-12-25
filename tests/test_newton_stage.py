@@ -79,3 +79,35 @@ def test_contact_columns_are_matched_by_name():
     assert forces[("obj0", SURFACE_SLOT)][0, 2] == 1.0
     with pytest.raises(ValueError, match="do not match"):
         pair_forces(scene, {"obj0": ("obj2",)})
+
+
+def test_a_camera_on_the_robot_follows_it():
+    """Isaac Lab reads a camera's pose only after a reset unless the camera asks for more."""
+    pytest.importorskip("isaaclab_ov")
+    from isaaclab.sensors import CameraCfg
+
+    from franka_tabletop.core import sensors
+
+    cameras = [make() for name, make in vars(sensors).items() if name.endswith("_camera")]
+    assert len(cameras) == 4 and all(isinstance(camera, CameraCfg) for camera in cameras)
+    for camera in cameras:
+        assert camera.update_latest_camera_pose == ("/Robot/" in camera.prim_path), camera.prim_path
+
+
+def test_the_time_limit_does_not_reset_an_env_before_it_is_scored(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("isaaclab_newton")
+    from franka_tabletop.core import eval_env
+
+    base, resets = eval_env.TabletopEvalEnv.__mro__[1], []
+    monkeypatch.setattr(base, "_reset_idx", lambda self, ids: resets.append(ids.tolist()))
+    monkeypatch.setattr(base, "__del__", lambda self: None, raising=False)
+    monkeypatch.setattr(base, "device", "cpu", raising=False)
+    env = object.__new__(eval_env.TabletopEvalEnv)
+    env._frozen = torch.tensor([False, True, False])
+    env._stepping = True
+    env._reset_idx(torch.tensor([0, 1, 2]))
+    assert resets == []
+    env._stepping = False
+    env._reset_idx(torch.tensor([0, 1, 2]))
+    assert resets == [[0, 2]]

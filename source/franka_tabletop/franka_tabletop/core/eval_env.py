@@ -78,6 +78,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self.record_video = video_directory() is not None
         # Env origins never move, so they are copied to the host once.
         self._origins: np.ndarray | None = None
+        self._stepping = False
 
     def set_episode_jobs(self, jobs) -> None:
         """Store the shard's jobs. ``reset`` composes one scene per job."""
@@ -143,7 +144,11 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         if not isinstance(action, torch.Tensor):
             action = torch.as_tensor(np.asarray(action), dtype=torch.float32, device=self.device)
         action = _snap_gripper(action, self.cfg.physics_profile.gripper.squeeze_rad)
-        result = super().step(action)
+        self._stepping = True
+        try:
+            result = super().step(action)
+        finally:
+            self._stepping = False
         self._restore_broken()
         self._capture_videos()
         self._record_hand()
@@ -307,7 +312,12 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self.sim.forward()
 
     def _reset_idx(self, env_ids):
-        """Reset the running envs. A finished env keeps its final state until ``reset`` composes new scenes."""
+        """Reset the running envs. A finished env keeps its final state until ``reset`` composes new scenes.
+
+        A step never resets: at the time limit the last state still has to be scored and reported.
+        """
+        if getattr(self, "_stepping", False):
+            return
         frozen = getattr(self, "_frozen", None)
         if frozen is None:
             super()._reset_idx(env_ids)

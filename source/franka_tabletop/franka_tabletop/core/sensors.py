@@ -121,6 +121,8 @@ def wrist_camera() -> CameraCfg:
     return CameraCfg(
         prim_path="{ENV_REGEX_NS}/Robot/Gripper/Robotiq_2F_85/base_link/CamWrist",
         update_period=0.0,
+        # The gripper moves. Without this, the view stays where it was at the last reset.
+        update_latest_camera_pose=True,
         height=720,
         width=1280,
         data_types=["rgb"],
