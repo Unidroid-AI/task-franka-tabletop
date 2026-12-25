@@ -50,6 +50,8 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self._success = torch.zeros(count, dtype=torch.bool, device=self.device)
         self._failed = torch.zeros(count, dtype=torch.bool, device=self.device)
         self._frozen = torch.zeros(count, dtype=torch.bool, device=self.device)
+        # Envs whose simulation broke down. They count as failed, and a result names them.
+        self._invalid = np.zeros(count, dtype=bool)
         self._jobs = []
         self._scenes = []
         self._instructions: list[str] = []
@@ -90,6 +92,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self._success.zero_()
         self._failed.zero_()
         self._frozen.zero_()
+        self._invalid.fill(False)
         self._scenes = []
         self._instructions = []
         self._hand_xyz = [[] for _ in range(self.num_envs)]
@@ -141,6 +144,7 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
             action = torch.as_tensor(np.asarray(action), dtype=torch.float32, device=self.device)
         action = _snap_gripper(action, self.cfg.physics_profile.gripper.squeeze_rad)
         result = super().step(action)
+        self._restore_broken()
         self._capture_videos()
         self._record_hand()
         self.update_task_state()
@@ -175,6 +179,10 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
 
     def task_failed(self) -> np.ndarray:
         return self._failed.detach().cpu().numpy()
+
+    def task_invalid(self) -> np.ndarray:
+        """True where the simulation broke down since the last reset. Such an env also counts as failed."""
+        return self._invalid.copy()
 
     def task_progress(self) -> np.ndarray:
         """Latched subtask progress in ``[0, 1]``, one value per environment."""
@@ -237,8 +245,14 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
         self._updated_at = step
         touching_all = fingers_touching(self.scene, self.num_envs, self._slots)
         forces = pair_forces(self.scene, self._partners)
-        frozen = self._frozen.detach().cpu().numpy()
         roots = self._root_poses()
+        for index in np.flatnonzero(self._broken_worlds(roots)):
+            if not self._frozen[index]:
+                print(f"[WARN] env {index} ({self._scenes[index].task_id}): the simulation broke down", flush=True)
+                self._invalid[index] = True
+                self._failed[index] = True
+                self._frozen[index] = True
+        frozen = self._frozen.detach().cpu().numpy()
         dt = self._control_dt()
         for index, scene in enumerate(self._scenes):
             if frozen[index]:
@@ -271,6 +285,26 @@ class TabletopEvalEnv(ManagerBasedRLEnv):
             if self._success_hold_s[index] >= _SUCCESS_HOLD_S:
                 self._success[index] = True
                 self._frozen[index] = True
+
+    def _broken_worlds(self, roots) -> np.ndarray:
+        """True for envs where a pose is not a finite number. The solver should never get there."""
+        broken = ~np.isfinite(_host(self.scene["robot"].data.joint_pos)).reshape(self.num_envs, -1).all(axis=1)
+        for pos, quat in roots.values():
+            broken |= ~(np.isfinite(pos).all(axis=1) & np.isfinite(quat).all(axis=1))
+        return broken
+
+    def _restore_broken(self) -> None:
+        """Put a broken world back to its start, so that no invalid number reaches the brain. Its episode is over."""
+        if not self._invalid.any():
+            return
+        ids = np.flatnonzero(self._broken_worlds(self._root_poses()) & self._invalid)
+        if not ids.size:
+            return
+        super()._reset_idx(torch.as_tensor(ids, device=self.device))
+        for index in ids:
+            self._write_poses(int(index), self._scenes[index])
+        self.scene.write_data_to_sim()
+        self.sim.forward()
 
     def _reset_idx(self, env_ids):
         """Reset the running envs. A finished env keeps its final state until ``reset`` composes new scenes."""
