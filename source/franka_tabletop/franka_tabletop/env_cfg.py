@@ -176,7 +176,8 @@ class TabletopBenchmarkEnvCfg(ManagerBasedRLEnvCfg):
     """Physics profile and success rules, which an evaluator writes next to a score."""
     exact_repeats: bool = False
     """Whether an evaluator may ask Newton for exact repeats. With this many objects per env the solver would have to
-    sort millions of entries per iteration, about 15 times the run time. Scores have a measured tolerance instead."""
+    sort millions of entries per iteration: a test was stopped after 7 times the normal run time. Scores have a
+    measured tolerance instead."""
     pair_partners: dict | None = None
     """Per object entity, the bodies whose contact force on it the success reads. :func:`build_cfg` fills it."""
     observation_cameras: tuple[str, ...] = OBSERVATION_CAMERAS
