@@ -23,13 +23,14 @@ SHARED = {
     "scene/profile.py": "core/profile.py",
     "scene/newton.py": "core/newton.py",
     "scene/newton_solver.py": "core/newton_solver.py",
+    "scene/thin_walls.py": "core/thin_walls.py",
     "scene/robot.py": "core/robot.py",
     "perception/clouds.py": "scenes/clouds.py",
     "benchmark/geometry.py": "geometry.py",
     "benchmark/predicates.py": "predicates.py",
     "benchmark/success.py": "success.py",
 }
-SHARED_TESTS = ("test_containment.py", "test_diagonal_lift.py")
+SHARED_TESTS = ("test_containment.py", "test_diagonal_lift.py", "test_thin_walls.py")
 """Tests of shared modules, so that both tasks run them."""
 RENAMED = (
     ("franka_tabletop_rl.scene.", "franka_tabletop.core."),

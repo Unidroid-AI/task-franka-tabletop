@@ -54,9 +54,19 @@ class Contact:
     rolling_m: float = 0.0005
     """Resistance to rolling between objects and what they lie on, as a radius [m]. Without it a can or a bottle that
     was laid down rolls away by itself."""
-    lookahead_m: float = 0.005
-    """Surfaces that would meet within the step are slowed down from this distance on [m]. A pad moves up to 1 mm per
-    substep and is otherwise through a thin wall before a contact exists."""
+    lookahead_m: float = 0.04
+    """Surfaces that would meet soon are slowed down from this distance on [m]. It covers a fall from 30 cm."""
+    lookahead_steps: float = 2.0
+    """How soon that is, in physics steps. The contact points of a surface that is still far away are up to 3 mm off, so
+    a second collision pass has to come before they meet."""
+    braking_share: float = 0.15
+    """Share of the distance that such a surface may cover per substep. A contact is soft for its :attr:`response_s`:
+    what arrives at speed sinks in by several millimeters, and through the floor of a bin."""
+    landing_speed: float = 0.05
+    """Speed [m/s] at which it may always close the distance, so that it does touch in the end."""
+    robot_landing_speed: float = 0.15
+    """The same for the robot. Fingers close at about this speed. Slowed down further, they push a light object away
+    before they touch it."""
 
 
 @dataclass(frozen=True)

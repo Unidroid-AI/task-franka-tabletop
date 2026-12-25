@@ -42,6 +42,12 @@ class RigidFingerSolverCfg(MJWarpSolverCfg):
     diagonal_lift: float = DEFAULT.solver.diagonal_lift
     """Relative addition to the diagonal of the Newton matrix, against rounding errors."""
 
+    braking_share: float = DEFAULT.contact.braking_share
+    landing_speed: float = DEFAULT.contact.landing_speed
+    robot_landing_speed: float = DEFAULT.contact.robot_landing_speed
+    lookahead_steps: float = DEFAULT.contact.lookahead_steps
+    """How a body is slowed down that is about to hit another one."""
+
     use_speculative_contacts: bool = True
     """Slow down surfaces that would meet within the step. Needs ``speculative_contact_gap_max`` of the collision cfg."""
 
@@ -62,6 +68,10 @@ def newton_mjwarp_cfg(profile: PhysicsProfile = DEFAULT) -> NewtonCfg:
             iterations=solver.iterations,
             ls_iterations=solver.ls_iterations,
             diagonal_lift=solver.diagonal_lift,
+            braking_share=profile.contact.braking_share,
+            landing_speed=profile.contact.landing_speed,
+            robot_landing_speed=profile.contact.robot_landing_speed,
+            lookahead_steps=profile.contact.lookahead_steps,
             use_mujoco_contacts=False,
             ccd_iterations=35,
             coupling_solref=(gripper.coupling_s, 1.0),
