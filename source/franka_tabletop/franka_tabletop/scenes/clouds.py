@@ -13,6 +13,7 @@ own transform and then applies the effective scale. Reading needs ``pxr``. Cache
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -110,7 +111,10 @@ def load_cloud(usd_path: str | Path, scale: tuple[float, ...] | None, cache_dir:
     cloud = sample_usd(usd_path, scale)
     if cache_dir is not None:
         file.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(file, points=cloud.points, normals=cloud.normals, hull_vertices=cloud.hull_vertices)
+        # Several planning workers may sample the same asset at once: none may read a file that is half written.
+        part = file.with_name(f"{file.stem}.{os.getpid()}.part.npz")
+        np.savez_compressed(part, points=cloud.points, normals=cloud.normals, hull_vertices=cloud.hull_vertices)
+        os.replace(part, file)
     return cloud
 
 

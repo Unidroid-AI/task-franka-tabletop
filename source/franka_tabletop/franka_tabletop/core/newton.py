@@ -39,6 +39,9 @@ class RigidFingerSolverCfg(MJWarpSolverCfg):
     coupling_solimp: tuple[float, ...] = (*DEFAULT.gripper.coupling_impedance, *SOLIMP_SHAPE)
     """Constraint response of the couplings inside the gripper."""
 
+    diagonal_lift: float = DEFAULT.solver.diagonal_lift
+    """Relative addition to the diagonal of the Newton matrix, against rounding errors."""
+
     use_speculative_contacts: bool = True
     """Slow down surfaces that would meet within the step. Needs ``speculative_contact_gap_max`` of the collision cfg."""
 
@@ -58,6 +61,7 @@ def newton_mjwarp_cfg(profile: PhysicsProfile = DEFAULT) -> NewtonCfg:
             cone="elliptic",
             iterations=solver.iterations,
             ls_iterations=solver.ls_iterations,
+            diagonal_lift=solver.diagonal_lift,
             use_mujoco_contacts=False,
             ccd_iterations=35,
             coupling_solref=(gripper.coupling_s, 1.0),
@@ -126,6 +130,9 @@ def newton_models(profile: PhysicsProfile = DEFAULT) -> Iterator[None]:
 
     def cached_sdf(self, *args, **kwargs):
         kwargs.setdefault("cache_dir", sdf_cache)
+        if profile.shapes.edge_merge_m > 0.0:
+            kwargs.update(edge_box_absorption=True, edge_box_half_normal=profile.shapes.edge_merge_m)
+            kwargs.update(edge_box_half_lateral=10.0 * profile.shapes.edge_merge_m)
         return cook_sdf(self, *args, **kwargs)
 
     def init(self, *args, **kwargs):

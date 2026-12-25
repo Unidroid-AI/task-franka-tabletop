@@ -35,6 +35,10 @@ class Solver:
     ls_iterations: int = 15
     impratio: float = 100.0
     """Stiffness of friction over that of the normal force. At 10 a heavy object creeps out of the grip."""
+    diagonal_lift: float = 5e-7
+    """Share by which the diagonal of the Newton matrix is raised, for the search direction only. Objects pressed hard
+    against each other make that matrix nearly singular in 32-bit floats: one step in ten of such a scene gave NaN.
+    The solution stays the same. From 1e-6 on the solver needs more iterations."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,9 @@ class Shapes:
     """Coarsest cell of a distance field [m]. An asset may ask for a finer one."""
     band_m: float = 0.003
     """Distance from the surface up to which a field is stored [m]."""
+    edge_merge_m: float = 0.0002
+    """Contacts are sought along the edges of a mesh. An edge this close [m] to the surface that a neighbour within
+    10 times the distance covers is left out."""
     max_cells: int = 1024
     """Cells along the longest side of a field."""
 
