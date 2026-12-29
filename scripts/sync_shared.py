@@ -5,8 +5,9 @@
 
 """Copy the modules that ``task-franka-tabletop-rl`` and this task share: robot, contacts, solver and success rules.
 
-The planner task holds the originals. Run ``python scripts/sync_shared.py`` after a change there;
-``tests/test_shared_modules.py`` fails when a copy is out of date.
+The planner task holds the originals, on the branch that this version of the benchmark was made with. Name a checkout of
+that branch in ``PLANNER_TASK_DIR``: other versions simulate differently, and copying them would change the scores.
+With the variable set, ``tests/test_shared_modules.py`` checks that the copies match.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "source" / "franka_tabletop" / "franka_tabletop"
-PLANNER = Path(os.environ.get("PLANNER_TASK_DIR") or ROOT.parent / "task-franka-tabletop-rl")
-SOURCE = PLANNER / "source" / "franka_tabletop_rl" / "franka_tabletop_rl"
+PLANNER = os.environ.get("PLANNER_TASK_DIR")
+"""Checkout to copy from. There is no default, so that a checkout that happens to be next to this one is not used."""
+SOURCE = Path(PLANNER or "") / "source" / "franka_tabletop_rl" / "franka_tabletop_rl"
 
 SHARED = {
     "scene/profile.py": "core/profile.py",
@@ -56,12 +58,16 @@ def expected_test(name: str) -> str:
 
 
 def main() -> None:
-    for source, copy in SHARED.items():
-        (PACKAGE / copy).write_text(expected(source), encoding="utf-8")
-    for name in SHARED_TESTS:
-        (ROOT / "tests" / name).write_text(expected_test(name), encoding="utf-8")
+    if not PLANNER:
+        raise SystemExit("set PLANNER_TASK_DIR to the checkout of task-franka-tabletop-rl to copy from")
+    # Read everything first: a checkout that lacks a module then changes nothing here.
+    texts = {PACKAGE / copy: expected(source) for source, copy in SHARED.items()}
+    texts |= {ROOT / "tests" / name: expected_test(name) for name in SHARED_TESTS}
     robot = "assets/robots/franka_robotiq_2f85.usd"
-    (PACKAGE / robot).write_bytes((SOURCE / robot).read_bytes())
+    robot_file = (SOURCE / robot).read_bytes()
+    for path, text in texts.items():
+        path.write_text(text, encoding="utf-8")
+    (PACKAGE / robot).write_bytes(robot_file)
     print(f"copied {len(SHARED)} modules, {len(SHARED_TESTS)} test files and the robot file from {PLANNER}")
 
 

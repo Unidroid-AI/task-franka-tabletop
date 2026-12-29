@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import sync_shared  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not sync_shared.SOURCE.is_dir(), reason="task-franka-tabletop-rl is not checked out")
+pytestmark = pytest.mark.skipif(not sync_shared.PLANNER, reason="PLANNER_TASK_DIR names no checkout to compare with")
 
 
 @pytest.mark.parametrize("source", sorted(sync_shared.SHARED))

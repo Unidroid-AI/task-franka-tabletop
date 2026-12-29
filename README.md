@@ -101,14 +101,16 @@ Collision fields and point samples are cached in `~/.cache/franka_tabletop`, or 
 
 ## Code shared with the planner task
 
-The robot, physics profile, solver settings and success rules are copies of modules in `task-franka-tabletop-rl`. Change
-them there, then copy them:
+The robot, physics profile, solver settings and success rules are copies of modules on the `lab31` branch of
+`task-franka-tabletop-rl`. Its `main` branch has other physics settings. Change the modules on `lab31`, then copy them
+from a checkout of that branch:
 
 ```bash
-PLANNER_TASK_DIR=../task-franka-tabletop-rl python scripts/sync_shared.py
+PLANNER_TASK_DIR=<checkout of the lab31 branch> python scripts/sync_shared.py
 ```
 
-`tests/test_shared_modules.py` fails when a copy is out of date.
+With `PLANNER_TASK_DIR` set, `tests/test_shared_modules.py` checks that the copies match. Without it, that test is
+skipped.
 
 ## License
 
