@@ -68,8 +68,7 @@ The benchmark sets the physics in the `physics` block of `assets/stage.json`. A 
 
 ### Success rules
 
-The rules are the ones of [task-franka-tabletop-rl](https://github.com/Unidroid-AI/task-franka-tabletop-rl): an object
-that hangs on a container's rim, leans on its outside or lies on the wrong shelf does not count as placed.
+An object that hangs on a container's rim, leans on its outside or lies on the wrong shelf does not count as placed.
 Scores are therefore not comparable with those of the PhysX version of this task.
 
 The `schema` key of the bundle's `manifest.yaml` says where each scene file is:
@@ -99,17 +98,16 @@ pip install -e .
 
 Collision fields and point samples are cached in `~/.cache/franka_tabletop`, or in `$FRANKA_TABLETOP_CACHE_DIR`.
 
-## Code shared with the planner task
+## Shared code
 
-The robot, physics profile, solver settings and success rules are copies of modules on the `lab31` branch of
-`task-franka-tabletop-rl`. Its `main` branch has other physics settings. Change the modules on `lab31`, then copy them
-from a checkout of that branch:
+The robot, physics profile, solver settings and success rules are copies of modules that Unidroid maintains in another
+package. Maintainers change them there and then copy them:
 
 ```bash
-PLANNER_TASK_DIR=<checkout of the lab31 branch> python scripts/sync_shared.py
+SHARED_CODE_DIR=<folder of that package> python scripts/sync_shared.py
 ```
 
-With `PLANNER_TASK_DIR` set, `tests/test_shared_modules.py` checks that the copies match. Without it, that test is
+With `SHARED_CODE_DIR` set, `tests/test_shared_modules.py` checks that the copies match. Without it, that test is
 skipped.
 
 ## License

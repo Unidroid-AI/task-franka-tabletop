@@ -263,11 +263,11 @@ def test_vertical_crate_scores_inside():
     import json
 
     source = Path(__file__).resolve().parents[2]
-    bundles = [source / "envhub" / "environments" / "franka-tabletop-rl-v8", source / "franka-tabletop-rl-v8"]
+    bundles = [source / "envhub" / "environments" / "franka-tabletop-v8", source / "franka-tabletop-v8"]
     paths = [bundle / "tasks" / "recycle_cartons_vertical_crate.json" for bundle in bundles]
     path = next((path for path in paths if path.is_file()), None)
     if path is None:
-        pytest.skip("franka-tabletop-rl-v8 bundle not found")
+        pytest.skip("franka-tabletop-v8 bundle not found")
     task = json.loads(path.read_text(encoding="utf-8"))
     names = {"milk_carton": "milk_carton", "orange_juice_carton": "orange_juice_carton", "container_a01": "container_a01"}
     spec = spec_from_success(task["task_id"], task["success"], 90.0, names)

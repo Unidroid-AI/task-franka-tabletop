@@ -3,10 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Copy the modules that ``task-franka-tabletop-rl`` and this task share: robot, contacts, solver and success rules.
+"""Copy the modules that this task shares with another Unidroid package: robot, contacts, solver and success rules.
 
-The planner task holds the originals, on the branch that this version of the benchmark was made with. Name a checkout of
-that branch in ``PLANNER_TASK_DIR``: other versions simulate differently, and copying them would change the scores.
+That package holds the originals. Name its folder in ``SHARED_CODE_DIR``, from the version that this benchmark was made
+with: other versions simulate differently, and copying them would change the scores.
 With the variable set, ``tests/test_shared_modules.py`` checks that the copies match.
 """
 
@@ -17,9 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "source" / "franka_tabletop" / "franka_tabletop"
-PLANNER = os.environ.get("PLANNER_TASK_DIR")
-"""Checkout to copy from. There is no default, so that a checkout that happens to be next to this one is not used."""
-SOURCE = Path(PLANNER or "") / "source" / "franka_tabletop_rl" / "franka_tabletop_rl"
+SHARED_CODE = os.environ.get("SHARED_CODE_DIR")
+"""Package to copy from. There is no default, so that a package that happens to be next to this one is not used."""
+SOURCE = Path(SHARED_CODE or "").resolve()
 
 SHARED = {
     "scene/profile.py": "core/profile.py",
@@ -35,17 +35,18 @@ SHARED = {
 SHARED_TESTS = ("test_containment.py", "test_diagonal_lift.py", "test_thin_walls.py")
 """Tests of shared modules, so that both tasks run them."""
 RENAMED = (
-    ("franka_tabletop_rl.scene.", "franka_tabletop.core."),
-    ("franka_tabletop_rl.benchmark.", "franka_tabletop."),
+    (f"{SOURCE.name}.scene.", "franka_tabletop.core."),
+    (f"{SOURCE.name}.benchmark.", "franka_tabletop."),
     ("..benchmark.geometry", "..geometry"),
     ("from ..benchmark import", "from .. import"),
-    ("franka_tabletop_rl", "franka_tabletop"),
+    (SOURCE.name, "franka_tabletop"),
+    (SOURCE.name.replace("_", "-"), "franka-tabletop"),
 )
 """The packages are laid out differently. Nothing else differs."""
 
 
 def expected(source: str) -> str:
-    """Text that the copy of the planner module ``source`` has to have."""
+    """Text that the copy of the shared module ``source`` has to have."""
     text = (SOURCE / source).read_text(encoding="utf-8")
     for old, new in RENAMED:
         text = text.replace(old, new)
@@ -53,13 +54,13 @@ def expected(source: str) -> str:
 
 
 def expected_test(name: str) -> str:
-    """Text that the copy of the planner's test file ``name`` has to have."""
+    """Text that the copy of the shared test file ``name`` has to have."""
     return expected(f"../../../tests/{name}")
 
 
 def main() -> None:
-    if not PLANNER:
-        raise SystemExit("set PLANNER_TASK_DIR to the checkout of task-franka-tabletop-rl to copy from")
+    if not SHARED_CODE:
+        raise SystemExit("set SHARED_CODE_DIR to the package folder to copy from")
     # Read everything first: a checkout that lacks a module then changes nothing here.
     texts = {PACKAGE / copy: expected(source) for source, copy in SHARED.items()}
     texts |= {ROOT / "tests" / name: expected_test(name) for name in SHARED_TESTS}
@@ -68,7 +69,7 @@ def main() -> None:
     for path, text in texts.items():
         path.write_text(text, encoding="utf-8")
     (PACKAGE / robot).write_bytes(robot_file)
-    print(f"copied {len(SHARED)} modules, {len(SHARED_TESTS)} test files and the robot file from {PLANNER}")
+    print(f"copied {len(SHARED)} modules, {len(SHARED_TESTS)} test files and the robot file from {SHARED_CODE}")
 
 
 if __name__ == "__main__":
