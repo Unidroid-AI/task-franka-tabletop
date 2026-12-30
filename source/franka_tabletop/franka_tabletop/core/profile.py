@@ -48,6 +48,9 @@ class Contact:
     impedance: tuple[float, float] = (0.99, 0.999)
     """How firmly a contact is held, at the surface and further in. How deep the pads sink in grows with the grip force
     over the mass of the object. At (0.95, 0.99) that is over 1 mm for thin-walled ones."""
+    max_friction: float = 1.0
+    """Largest sliding friction of the finger pads, objects and tables. Their files give the pads and most objects 2, and
+    some fruit up to 10, far above rubber on dry household things. Grips learned on that would slip on a real robot."""
     torsion_m: float = 0.005
     """Friction against twisting, as a radius [m]. The pads are rubber and touch over an area. Without it a hammer or
     a coffee pot held off its center turns in the grip."""

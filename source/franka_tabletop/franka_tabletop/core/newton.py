@@ -121,6 +121,7 @@ def newton_models(profile: PhysicsProfile = DEFAULT) -> Iterator[None]:
     def build_source_builders(*args, **kwargs):
         builders = build(*args, **kwargs)
         for builder in builders.values():
+            _cap_friction(builder, profile.contact.max_friction)
             if any("Robotiq" in label for label in builder.body_label):
                 _gripper_fields(builder, profile.shapes)
                 builder.shape_material_mu_torsional = [profile.contact.torsion_m] * builder.shape_count
@@ -182,6 +183,14 @@ def _smaller_box(vertices, transform, half_extents):
     if np.prod(aligned) > np.prod(np.asarray(half_extents, dtype=np.float64)) * 1.001:
         return transform, half_extents
     return wp.transform(wp.vec3(*((low + high) / 2.0).tolist()), wp.quat_identity()), wp.vec3(*aligned.tolist())
+
+
+def _cap_friction(builder, largest: float) -> None:
+    """Lower the sliding friction of every shape to at most ``largest``."""
+    builder.shape_material_mu = [min(mu, largest) for mu in builder.shape_material_mu]
+    builder.shape_material_mu_static = [
+        None if mu is None else min(mu, largest) for mu in builder.shape_material_mu_static
+    ]
 
 
 def _set_sdf(builder, shape: int, extent_m: float, shapes: Shapes) -> None:
