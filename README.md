@@ -98,18 +98,6 @@ pip install -e .
 
 Collision fields and point samples are cached in `~/.cache/franka_tabletop`, or in `$FRANKA_TABLETOP_CACHE_DIR`.
 
-## Shared code
-
-The robot, physics profile, solver settings and success rules are copies of modules that Unidroid maintains in another
-package. Maintainers change them there and then copy them:
-
-```bash
-SHARED_CODE_DIR=<folder of that package> python scripts/sync_shared.py
-```
-
-With `SHARED_CODE_DIR` set, `tests/test_shared_modules.py` checks that the copies match. Without it, that test is
-skipped.
-
 ## License
 
 [BSD-3-Clause](LICENSE). Copyright (c) 2026 Unidroid.
