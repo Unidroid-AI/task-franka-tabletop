@@ -27,9 +27,9 @@ def planned_worlds(plan: MixedPlan) -> Iterator[None]:
     original = cloner.make_valid_clone_combinations
     choices = plan.choice_by_name()
 
-    def make_worlds(asset_names, variant_counts, clone_combinations=None, *, all_asset_names=None):
+    def make_worlds(asset_names, variants, clone_combinations=None, *, all_asset_names=None):
         del clone_combinations, all_asset_names
-        return explicit_worlds(asset_names, variant_counts, choices, plan.num_envs)
+        return explicit_worlds(asset_names, [len(spawners) for spawners in variants], choices, plan.num_envs)
 
     cloner.make_valid_clone_combinations = make_worlds
     try:

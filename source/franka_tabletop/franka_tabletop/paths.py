@@ -3,13 +3,22 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Path to the robot USD shipped next to this package."""
+"""Files shipped with this package, and the folder of files it computes."""
 
+from __future__ import annotations
+
+import os
 from pathlib import Path
 
-_ASSETS = Path(__file__).resolve().parent / "assets"
+CACHE_DIR_ENV = "FRANKA_TABLETOP_CACHE_DIR"
 
 
 def packaged_asset(*parts: str) -> str:
-    """Absolute path of a file under ``franka_tabletop/assets``."""
-    return str(_ASSETS.joinpath(*parts))
+    """Path of a file under ``franka_tabletop/assets``."""
+    return str(Path(__file__).resolve().parent.joinpath("assets", *parts))
+
+
+def cache_dir() -> Path:
+    """Folder of files that are slow to compute, ``~/.cache/franka_tabletop`` or ``$FRANKA_TABLETOP_CACHE_DIR``."""
+    default = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "franka_tabletop"
+    return Path(os.environ.get(CACHE_DIR_ENV) or default)

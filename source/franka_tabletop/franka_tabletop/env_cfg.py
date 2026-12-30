@@ -9,25 +9,30 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from isaaclab_physx.physics import PhysxCfg
-
 import isaaclab.envs.mdp as mdp
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
-from isaaclab.cloner import CloneCfg, InclusionSet
+from isaaclab.cloner import CloneCfg, InclusionSet, UsdReplicateContext
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import TerminationTermCfg as DoneTerm
-from isaaclab.physics import PhysxAutoCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.utils import configclass
 
 from .core.clips import TILE_HW, video_directory
-from .core.contact import contact_partners, pair_sensor_name
-from .core.observation_spec import OBSERVATION_CAMERAS, requested_cameras, requested_image_hw, unused_cameras
+from .core.contact import SURFACE_PRIM, contact_partners, pair_sensor_name
+from .core.newton import newton_mjwarp_cfg
+from .core.observation_spec import (
+    OBSERVATION_CAMERAS,
+    render_hw,
+    requested_cameras,
+    requested_image_hw,
+    unused_cameras,
+)
 from .core.observations import camera_rgb, eef_pose, gripper_pos, joint_pos
-from .core.robot import franka_2f85, joint_position_action, with_position_iterations
+from .core.profile import DEFAULT, ENGINE, PhysicsProfile, read_profile
+from .core.robot import ARM_JOINTS, FINGER_JOINT, contact_props, franka_2f85
 from .core.sensors import (
     exterior_left_camera,
     exterior_right_camera,
@@ -38,43 +43,21 @@ from .core.sensors import (
 )
 from .core.terminations import task_success
 from .geometry import SURFACE_SLOT
+from .paths import packaged_asset
 from .scenes.bundle import (
     read_stage,
     resolve_background,
     resolve_bundle_path,
     resolve_surface,
-    surface_pose,
     xyzw_from_wxyz,
 )
 from .scenes.composer import scene_spec
 from .scenes.layout import read_scene
-from .scenes.mixed import SURFACE_ENTITY, ObjectVariant, plan_mixed
+from .scenes.mixed import SURFACE_ENTITY, MixedPlan, ObjectVariant, plan_mixed
+from .success import SUCCESS_RULES
 
-# Replaced from the benchmark scene before the simulation starts.
-_PENDING_USD = "assets/objects/pending.usd"
 # The brain is commanded at this rate whatever physics rate the benchmark declares.
 CONTROL_HZ = 15
-
-
-def _object(
-    slot: str,
-    position: tuple[float, float, float],
-    rotation: tuple[float, float, float, float],
-) -> RigidObjectCfg:
-    """One contact slot. The benchmark scene supplies the mesh, including its rigid body.
-
-    ``rotation`` is xyzw. Reset settles from this pose before the episode writes
-    positions again, so a yawed fixture must not spawn at identity.
-    """
-    return RigidObjectCfg(
-        prim_path="{ENV_REGEX_NS}/" + slot,
-        spawn=sim_utils.UsdFileCfg(
-            usd_path=_PENDING_USD,
-            activate_contact_sensors=True,
-            collision_props=sim_utils.UsdPhysicsCollisionCfg(),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=position, rot=rotation),
-    )
 
 
 @configclass
@@ -85,7 +68,7 @@ class TabletopSceneCfg(InteractiveSceneCfg):
     # Mount under the arm. The benchmark replaces the mesh and the pose.
     table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/table_fixture",
-        spawn=sim_utils.UsdFileCfg(usd_path="assets/fixtures/franka_table.usd"),
+        spawn=sim_utils.UsdFileCfg(usd_path="assets/fixtures/franka_table.usd", make_uninstanceable=True),
         init_state=AssetBaseCfg.InitialStateCfg(
             pos=(-0.087, 0.0, 0.0),
             # 180 degrees about +Z. The benchmark stores that turn as wxyz.
@@ -96,9 +79,10 @@ class TabletopSceneCfg(InteractiveSceneCfg):
     # Those payloads are dynamic rigid bodies. Hold the surface kinematic so the collider
     # stays on the visual top and placed objects do not fall through it.
     surface = AssetBaseCfg(
-        prim_path="{ENV_REGEX_NS}/table",
+        prim_path="{ENV_REGEX_NS}/" + SURFACE_PRIM,
         spawn=sim_utils.UsdFileCfg(
             usd_path="assets/fixtures/pending.usd",
+            make_uninstanceable=True,
             rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True),
             activate_contact_sensors=True,
         ),
@@ -112,7 +96,7 @@ class TabletopSceneCfg(InteractiveSceneCfg):
     gripper_right = finger_contact("right_inner_finger")
     plane = AssetBaseCfg(
         prim_path="/World/GroundPlane",
-        spawn=sim_utils.GroundPlaneCfg(visible=False),
+        spawn=sim_utils.GroundPlaneCfg(usd_path=packaged_asset("fixtures", "ground_plane.usda"), visible=False),
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, -0.697)),
     )
     light = AssetBaseCfg(
@@ -133,7 +117,11 @@ class TabletopSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class ActionsCfg:
-    arm = joint_position_action()
+    """8-D absolute joint targets [rad]: seven arm joints and the finger joint."""
+
+    arm = mdp.JointPositionActionCfg(
+        asset_name="robot", joint_names=[*ARM_JOINTS, FINGER_JOINT], scale=1.0, use_default_offset=False
+    )
 
 
 @configclass
@@ -186,29 +174,29 @@ class TabletopBenchmarkEnvCfg(ManagerBasedRLEnvCfg):
     bundle_path: str = ""
     object_slots: tuple[str, ...] = ()
     mixed_scenes: tuple[tuple[str, str], ...] = ()
-    """(task, scene) of each env when one stage holds different objects per env. Empty otherwise."""
+    """(task, scene) of each env."""
     mixed_plan: object | None = None
-    """:class:`~franka_tabletop.scenes.mixed.MixedPlan` of a mixed stage. :func:`build_cfg` fills it."""
+    """:class:`~franka_tabletop.scenes.mixed.MixedPlan` of the stage. :func:`build_cfg` fills it."""
+    physics_profile: PhysicsProfile = DEFAULT
+    run_info: dict = {}
+    """Physics profile and success rules, which an evaluator writes next to a score."""
+    exact_repeats: bool = False
+    """Whether an evaluator may ask Newton for exact repeats. With this many objects per env the solver would have to
+    sort millions of entries per iteration: a test was stopped after 7 times the normal run time. Scores have a
+    measured tolerance instead."""
     pair_partners: dict | None = None
     """Per object entity, the bodies whose contact force on it the success reads. :func:`build_cfg` fills it."""
     observation_cameras: tuple[str, ...] = OBSERVATION_CAMERAS
     """Cameras sent to the brain. :func:`build_cfg` narrows this to what the brain declares."""
     observation_image_hw: tuple[int, int] | None = None
     """Image size [pixels] sent to the brain as (height, width). ``None`` keeps the rendered size."""
+    observation_frames: int = 2
+    """Frames the renderer spends on each observation. See :func:`~.core.observations.render_cameras`."""
 
     def __post_init__(self) -> None:
         # 120 Hz physics, command every 8 steps: 15 Hz. One step is 1/15 s.
         self.episode_length_s = 40.0
-        set_physics_rate(self, 120)
-        self.sim.physics = PhysxAutoCfg(isaacsim_physx=PhysxCfg())
-        self.sim.physics.isaacsim_physx.enable_enhanced_determinism = True
-        # GPU dynamics has no CCD, so the enableCCD authored on the pads and objects is inert.
-        self.sim.physics.isaacsim_physx.enable_ccd = False
-        # Sixteen envs share one PhysX scene. The default patch buffer is 163840, and a
-        # 7-env tabletop already asked for about 194000. Both pair buffers are sized for a full shard.
-        physx = self.sim.physics.isaacsim_physx
-        physx.gpu_max_rigid_patch_count = 2**21
-        physx.gpu_found_lost_pairs_capacity = 2**23
+        apply_physics(self, DEFAULT)
 
 
 def set_physics_rate(cfg: TabletopBenchmarkEnvCfg, rate_hz: int) -> None:
@@ -224,20 +212,28 @@ def set_physics_rate(cfg: TabletopBenchmarkEnvCfg, rate_hz: int) -> None:
     cfg.sim.render_interval = cfg.decimation
 
 
-def _apply_benchmark_physics(cfg: TabletopBenchmarkEnvCfg, physics: dict) -> None:
-    """Apply the stage's optional ``physics`` block. Absent keys keep the task default.
+def apply_physics(cfg: TabletopBenchmarkEnvCfg, profile: PhysicsProfile) -> None:
+    """Newton physics and the robot that goes with it."""
+    set_physics_rate(cfg, profile.rate_hz)
+    cfg.sim.physics = newton_mjwarp_cfg(profile)
+    cfg.scene.robot = franka_2f85(profile)
+    cfg.physics_profile = profile
+    cfg.run_info = {"physics": ENGINE, "physics_profile": profile.digest, "success_rules": SUCCESS_RULES, "exact_repeats": False}
 
-    Keys: ``rate_hz`` [Hz], ``solver_position_iterations`` for the robot,
-    ``enhanced_determinism``, and ``gpu_max_rigid_patch_count`` for stages with many envs.
+
+def stage_profile(stage: dict) -> PhysicsProfile:
+    """Physics of a benchmark, from the ``physics`` block of its ``assets/stage.json``.
+
+    Raises:
+        ValueError: The benchmark was made for PhysX. Its scenes were settled there and its scores belong to it.
     """
-    if "gpu_max_rigid_patch_count" in physics:
-        cfg.sim.physics.isaacsim_physx.gpu_max_rigid_patch_count = int(physics["gpu_max_rigid_patch_count"])
-    if "rate_hz" in physics:
-        set_physics_rate(cfg, int(physics["rate_hz"]))
-    if "solver_position_iterations" in physics:
-        cfg.scene.robot = with_position_iterations(cfg.scene.robot, int(physics["solver_position_iterations"]))
-    if "enhanced_determinism" in physics:
-        cfg.sim.physics.isaacsim_physx.enable_enhanced_determinism = bool(physics["enhanced_determinism"])
+    block = stage.get("physics") or {}
+    if "engine" not in block:
+        raise ValueError(
+            f"this benchmark was made for PhysX. This version of the task simulates with {ENGINE} and needs a benchmark"
+            f" whose assets/stage.json names it as physics.engine"
+        )
+    return read_profile(block)
 
 
 def _choice(payload: dict, key: str) -> str | None:
@@ -260,9 +256,9 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
         return
     bundle = Path(cfg.bundle_path)
     stage = read_stage(bundle)
-    payload = _scene_payload(bundle, cfg.task_id, cfg.scene_id)
-    _apply_benchmark_physics(cfg, dict(stage.get("physics") or {}))
-    background = resolve_background(stage, _choice(payload, "background"))
+    payloads = [_scene_payload(bundle, *pair) for pair in cfg.mixed_scenes]
+    apply_physics(cfg, stage_profile(stage))
+    background = resolve_background(stage, _choice(payloads[0], "background"))
     cfg.scene.background.spawn = cfg.scene.background.spawn.replace(
         texture_file=_bundle_file(bundle, background["texture"]),
         intensity=float(background.get("intensity", 500.0)),
@@ -275,10 +271,6 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
         pos=tuple(fixture.get("pos", (0.0, 0.0, 0.0))),
         rot=xyzw_from_wxyz(tuple(fixture.get("rot", (1.0, 0.0, 0.0, 0.0)))),
     )
-    surface = resolve_surface(stage, _choice(payload, "surface"))
-    pos, rot = surface_pose(surface, payload)
-    cfg.scene.surface.spawn = cfg.scene.surface.spawn.replace(usd_path=_bundle_file(bundle, surface["usd"]))
-    cfg.scene.surface.init_state = cfg.scene.surface.init_state.replace(pos=pos, rot=xyzw_from_wxyz(rot))
     if "light" in stage:
         light = stage["light"]
         cfg.scene.light.spawn = cfg.scene.light.spawn.replace(intensity=float(light["intensity"]))
@@ -287,12 +279,14 @@ def _apply_benchmark_assets(cfg: TabletopBenchmarkEnvCfg) -> None:
         ground = stage["ground"]
         cfg.scene.plane.spawn = cfg.scene.plane.spawn.replace(visible=bool(ground.get("visible", False)))
         cfg.scene.plane.init_state = cfg.scene.plane.init_state.replace(pos=tuple(ground["pos"]))
-    if cfg.mixed_scenes:
-        first = (cfg.task_id, cfg.scene_id)
-        payloads = [payload if pair == first else _scene_payload(bundle, *pair) for pair in cfg.mixed_scenes]
-        _mount_mixed(cfg, bundle, stage, payloads)
-    else:
-        _mount_objects(cfg, bundle, payload)
+    plan = mount_stage(cfg.scene, bundle, stage, payloads, cfg.physics_profile)
+    cfg.object_slots = plan.entities
+    cfg.mixed_plan = plan
+    envs = [
+        (scene_spec(task, item), _anchors(item), plan.slot_entities[env])
+        for env, ((task, _scene), item) in enumerate(zip(cfg.mixed_scenes, payloads))
+    ]
+    _mount_pair_sensors(cfg, envs)
 
 
 def _scene_payload(bundle: Path, task_id: str, scene_id: str) -> dict:
@@ -300,18 +294,6 @@ def _scene_payload(bundle: Path, task_id: str, scene_id: str) -> dict:
     if payload is None:
         raise FileNotFoundError(f"benchmark has no scene {task_id}-{scene_id} under {bundle}")
     return payload
-
-
-def _tune_spawn(spawn: sim_utils.UsdFileCfg, scale, kinematic: bool) -> sim_utils.UsdFileCfg:
-    """Apply a placement's instance scale and kinematic flag to an object spawner."""
-    # An instance scale shrinks an asset that is larger than the table. size_m is already
-    # that scaled extent, so the score box matches the mesh that is spawned.
-    if scale:
-        spawn = spawn.replace(scale=tuple(float(value) for value in scale))
-    # A shelf is a fixed collider in the source scene. A dynamic copy falls into the table.
-    if kinematic:
-        spawn.rigid_props = sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True)
-    return spawn
 
 
 def _anchors(payload: dict) -> set[str]:
@@ -333,120 +315,85 @@ def _mount_pair_sensors(cfg: TabletopBenchmarkEnvCfg, envs: list) -> None:
     cfg.pair_partners = partners
 
 
-def _mount_objects(cfg: TabletopBenchmarkEnvCfg, bundle: Path, payload: dict) -> None:
-    """Spawn one rigid body per placement and point both finger filters at those prims."""
-    placements = payload["placements"]
-    if not placements:
-        raise ValueError(f"scene {cfg.task_id}-{cfg.scene_id} places no objects")
-    slots: list[str] = []
-    filters: list[str] = []
-    for item in placements:
-        if str(item.get("kind")) == "anchor":
-            continue
-        slot = str(item["slot"])
-        if slot in slots:
-            raise ValueError(f"scene {cfg.task_id}-{cfg.scene_id} places {slot} more than once")
-        position = tuple(float(value) for value in item["position_m"])
-        quat = tuple(float(value) for value in item.get("quat_wxyz", (1.0, 0.0, 0.0, 0.0)))
-        entity = _object(slot, position, xyzw_from_wxyz(quat))
-        entity.spawn = _tune_spawn(
-            entity.spawn.replace(usd_path=_bundle_file(bundle, str(item["usd"]))),
-            item.get("scale"),
-            bool(item.get("kinematic")),
-        )
-        setattr(cfg.scene, slot, entity)
-        slots.append(slot)
-        filters.append("{ENV_REGEX_NS}/" + slot)
-    cfg.scene.gripper_left.filter_prim_paths_expr = filters
-    cfg.scene.gripper_right.filter_prim_paths_expr = filters
-    cfg.object_slots = tuple(slots)
-    spec = scene_spec(cfg.task_id, payload)
-    _mount_pair_sensors(cfg, [(spec, _anchors(payload), {slot: slot for slot in slots})])
-
-
-def _parked_spawn() -> sim_utils.CuboidCfg:
-    """Stand-in for an unused position: a small kinematic cube that is parked out of the way."""
-    return sim_utils.CuboidCfg(
-        size=(0.02, 0.02, 0.02),
-        rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True),
-        collision_props=sim_utils.UsdPhysicsCollisionCfg(),
-        visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.5, 0.5, 0.5)),
-    )
-
-
-def _variant_spawn(bundle: Path, variant: ObjectVariant | None):
+def _variant_spawn(bundle: Path, variant: ObjectVariant | None, collision: list):
+    """Spawner of one object mesh, or of a small kinematic cube that is parked out of the way."""
+    fixed = sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True)
     if variant is None:
-        return _parked_spawn()
-    spawn = sim_utils.UsdFileCfg(
+        return sim_utils.CuboidCfg(
+            size=(0.02, 0.02, 0.02),
+            rigid_props=fixed,
+            collision_props=sim_utils.UsdPhysicsCollisionCfg(),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.5, 0.5, 0.5)),
+        )
+    return sim_utils.UsdFileCfg(
         usd_path=_bundle_file(bundle, variant.usd),
+        # An instance scale shrinks an asset that is larger than the table. size_m is already
+        # that scaled extent, so the score box matches the mesh that is spawned.
+        scale=tuple(float(value) for value in variant.scale) if variant.scale else None,
+        # A shelf is a fixed collider in the source scene. A dynamic copy falls into the table.
+        rigid_props=fixed if variant.kinematic else None,
         activate_contact_sensors=True,
-        collision_props=sim_utils.UsdPhysicsCollisionCfg(),
+        make_uninstanceable=True,
+        collision_props=collision,
     )
-    return _tune_spawn(spawn, variant.scale, variant.kinematic)
 
 
-def _mount_mixed(cfg: TabletopBenchmarkEnvCfg, bundle: Path, stage: dict, payloads: list[dict]) -> None:
+def _body(prim_path: str, position, quat_wxyz, assets: list) -> RigidObjectCfg:
+    """One rigid body with a mesh per env. It must not spawn at identity, because reset settles from this pose."""
+    return RigidObjectCfg(
+        prim_path=prim_path,
+        # The wrapper replaces each variant's contact-sensor flag, so it is set here.
+        spawn=sim_utils.MultiAssetSpawnerCfg(assets_cfg=assets, activate_contact_sensors=True),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=position, rot=xyzw_from_wxyz(quat_wxyz)),
+    )
+
+
+def mount_stage(
+    scene: TabletopSceneCfg, bundle: Path, stage: dict, payloads: list[dict], profile: PhysicsProfile
+) -> MixedPlan:
     """Mount one body per object position and one for the work surface, each with a mesh per env.
 
-    The finger filters name the positions, so every env has the same filter count. The cloner
-    gets one world per env from :class:`~franka_tabletop.core.clone.planned_worlds`.
+    The finger filters name the positions, so every env has the same filter count. Create the scene inside
+    :class:`~franka_tabletop.core.clone.planned_worlds` of the returned plan, which gives the cloner one world per env.
+    The benchmark generator checks its scenes with this too, so they are certified as the brain will meet them.
     """
+    from isaaclab_newton.cloner import NewtonReplicateContext
+
     plan = plan_mixed(payloads, stage)
-    for index, name in enumerate(plan.entities):
-        position, quat = plan.start_poses[index]
-        setattr(
-            cfg.scene,
-            name,
-            RigidObjectCfg(
-                prim_path="{ENV_REGEX_NS}/" + name,
-                # The wrapper replaces each variant's contact-sensor flag, so it is set here.
-                spawn=sim_utils.MultiAssetSpawnerCfg(
-                    assets_cfg=[_variant_spawn(bundle, variant) for variant in plan.variants[index]],
-                    activate_contact_sensors=True,
-                ),
-                init_state=RigidObjectCfg.InitialStateCfg(pos=position, rot=xyzw_from_wxyz(quat)),
-            ),
-        )
-    surfaces = [resolve_surface(stage, name) for name in plan.surfaces]
-    position, quat = plan.surface_poses[0]
+    collision = contact_props(profile)
+    for name, variants, (position, quat) in zip(plan.entities, plan.variants, plan.start_poses, strict=True):
+        spawns = [_variant_spawn(bundle, variant, collision) for variant in variants]
+        setattr(scene, name, _body("{ENV_REGEX_NS}/" + name, position, quat, spawns))
+    records = [resolve_surface(stage, name) for name in plan.surfaces]
     # The surface is a kinematic body, so each env can move it to its own scene's pose.
-    setattr(
-        cfg.scene,
-        SURFACE_ENTITY,
-        RigidObjectCfg(
-            prim_path=cfg.scene.surface.prim_path,
-            spawn=sim_utils.MultiAssetSpawnerCfg(
-                assets_cfg=[
-                    cfg.scene.surface.spawn.replace(usd_path=_bundle_file(bundle, str(record["usd"])))
-                    for record in surfaces
-                ],
-                activate_contact_sensors=True,
-            ),
-            init_state=RigidObjectCfg.InitialStateCfg(pos=position, rot=xyzw_from_wxyz(quat)),
-        ),
-    )
-    filters = ["{ENV_REGEX_NS}/" + name for name in plan.entities]
-    cfg.scene.gripper_left.filter_prim_paths_expr = filters
-    cfg.scene.gripper_right.filter_prim_paths_expr = filters
-    cfg.object_slots = plan.entities
-    cfg.mixed_plan = plan
-    envs = [
-        (scene_spec(task, item), _anchors(item), plan.slot_entities[env])
-        for env, ((task, _scene), item) in enumerate(zip(cfg.mixed_scenes, payloads))
+    spawns = [
+        scene.surface.spawn.replace(usd_path=_bundle_file(bundle, str(record["usd"])), collision_props=collision)
+        for record in records
     ]
-    _mount_pair_sensors(cfg, envs)
+    scene.surface = _body(scene.surface.prim_path, *plan.surface_poses[0], spawns)
+    filters = ["{ENV_REGEX_NS}/" + name for name in plan.entities]
+    for sensor in (scene.gripper_left, scene.gripper_right):
+        if sensor is not None:
+            sensor.filter_prim_paths_expr = filters
     # Every env owns its meshes, so physics cannot copy env 0. The claim only keeps the cloner on
     # its heterogeneous path; planned_worlds supplies the actual worlds.
-    cfg.scene.replicate_physics = False
-    cfg.scene.clone_cfg = CloneCfg(clone_combinations=[InclusionSet(assets=[*plan.entities, SURFACE_ENTITY])])
+    scene.replicate_physics = False
+    scene.clone_cfg = CloneCfg(clone_combinations=[InclusionSet(assets=[*plan.entities, SURFACE_ENTITY])])
+    # Newton otherwise copies envs inside the physics engine only. The success checks read the object geometry on the
+    # USD prims of each env.
+    contexts = (NewtonReplicateContext, UsdReplicateContext)
+    for name, asset in list(vars(scene).items()):
+        if isinstance(asset, AssetBaseCfg) and "{ENV_REGEX_NS}" in asset.prim_path:
+            setattr(scene, name, asset.replace(cloning_contexts=contexts))
+    return plan
 
 
 def _drop_unused_cameras(cfg: TabletopBenchmarkEnvCfg, observation: dict | None) -> None:
     """Do not spawn, render, or observe a camera that nothing reads.
 
     A recording run keeps the front, left exterior, and wrist cameras. The front camera
-    renders one cell of the shard grid. The left and wrist cameras stay at full size,
-    because the brain reads them.
+    renders one cell of the shard grid. The others render larger than the brain reads,
+    see :func:`~.core.observation_spec.render_hw`.
     """
     if observation is not None:
         # A brain reads images through pack_numpy on capture steps only. The observation
@@ -460,9 +407,14 @@ def _drop_unused_cameras(cfg: TabletopBenchmarkEnvCfg, observation: dict | None)
         if recording and name in ("cam_exterior_left", "cam_wrist"):
             continue
         setattr(cfg.scene, name, None)
+    size = requested_image_hw(observation)
+    if size is not None:
+        for name in OBSERVATION_CAMERAS:
+            camera = getattr(cfg.scene, name)
+            if camera is not None:
+                camera.height, camera.width = render_hw(size)
     if recording:
-        cfg.scene.cam_front.height = TILE_HW[0]
-        cfg.scene.cam_front.width = TILE_HW[1]
+        cfg.scene.cam_front.height, cfg.scene.cam_front.width = TILE_HW
 
 
 def build_cfg(
@@ -477,23 +429,18 @@ def build_cfg(
     scenes: list[tuple[str, str]] | None = None,
     bundle_path: str | Path | None = None,
 ) -> TabletopBenchmarkEnvCfg:
-    """Build a cfg for one group of episodes that build the same stage.
+    """Build a cfg for one group of episodes that share a stage.
 
-    The first job names the scene. Every other job in the group must have the same
-    background, surface, and object meshes. Their poses, instructions, and success
-    tests are applied per environment at reset. With ``scenes`` the jobs may differ in
-    surface and objects too, and only the background must match.
+    The envs may hold different tasks, objects and work surfaces. Only the background must match.
 
     Args:
-        scenes: (task, scene) of each env, in env order. Give it to put different objects
-            in different envs of one stage; it must list ``num_envs`` pairs, and ``task_id``
-            and ``scene`` must name the first. ``None`` builds copies of one scene.
+        scenes: (task, scene) of each env, in env order. It must list ``num_envs`` pairs, and ``task_id``
+            and ``scene`` must name the first. ``None`` builds ``num_envs`` copies of that one scene.
         observation: The brain's ``observation`` block: ``cameras`` and ``image_hw``.
             ``None`` renders and sends every observation camera at full size and keeps
             the images in the ``policy`` observation group for an in-process policy.
-        bundle_path: Extracted bundle directory. When given (or ``$ISAAC_EVAL_BUNDLE_DIR``
-            is set, or ``~/.unidroid/bench-cache/<env_id>/bundle`` exists), assets are read
-            directly without invoking ``nepher.load_env``.
+        bundle_path: Extracted bundle directory. Without it, the bundle is ``$ISAAC_EVAL_BUNDLE_DIR`` or
+            ``env_id`` in the ``udcli`` cache.
     """
     cfg = TabletopBenchmarkEnvCfg()
     cfg.observation_cameras = requested_cameras(observation)
@@ -506,11 +453,10 @@ def build_cfg(
     cfg.composer = composer
     cfg.pose_jitter_m = 0.10 if variant == "jitter10" else pose_jitter_m
     cfg.scene.num_envs = num_envs
-    if scenes:
-        pairs = tuple((str(task), str(name)) for task, name in scenes)
-        if len(pairs) != num_envs or pairs[0] != (task_id, scene):
-            raise ValueError("scenes must list one (task, scene) per env, starting with task_id and scene")
-        cfg.mixed_scenes = pairs
+    pairs = tuple((str(task), str(name)) for task, name in scenes) if scenes else ((task_id, scene),) * num_envs
+    if len(pairs) != num_envs or pairs[0] != (task_id, scene):
+        raise ValueError("scenes must list one (task, scene) per env, starting with task_id and scene")
+    cfg.mixed_scenes = pairs
     cfg.bundle_path = resolve_bundle_path(env_id, bundle_path)
     _apply_benchmark_assets(cfg)
     return cfg

@@ -14,9 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "source" / "franka_tabletop"))
-sys.path.insert(0, str(ROOT / "examples" / "gr00t_n17_zero_shot" / "brain"))
 
-from adapt import relative_chunk_to_absolute, resize_hwc
 from franka_tabletop.geometry import SURFACE_SLOT, from_box, from_points, read_local_points
 from franka_tabletop.predicates import task_progress
 from franka_tabletop.scenes.bundle import (
@@ -481,18 +479,6 @@ def test_a_sideways_pickup_uses_the_world_bottom():
     assert met(0.16)
 
 
-def test_resize_and_absolute_actions():
-    image = np.zeros((40, 80, 3), dtype=np.uint8)
-    image[0, 0] = 255
-    resized = resize_hwc(image, 20, 40)
-    assert resized.shape == (20, 40, 3)
-    joints = np.zeros((2, 7), dtype=np.float32)
-    chunk = np.ones((2, 8, 8), dtype=np.float32)
-    absolute = relative_chunk_to_absolute(joints, chunk)
-    assert absolute.shape == (2, 8, 8)
-    assert np.allclose(absolute[0, 0, :7], 1.0)
-
-
 def test_load_scene_uses_the_benchmark_record(tmp_path: Path):
     scene_dir = tmp_path / "scenes"
     scene_dir.mkdir()
@@ -821,88 +807,6 @@ def test_load_scene_keeps_the_authored_object_pose():
             assert scene.by_slot()[item["slot"]].position_m == pytest.approx(item["position_m"])
 
 
-def test_finger_pads_keep_their_authored_ccd_and_contact_skin():
-    """The pads author enableCCD and no contact offset. The task leaves the skin to PhysX."""
-    pytest.importorskip("pxr")
-    from franka_tabletop.paths import packaged_asset
-
-    from pxr import Usd
-
-    usd = Path(packaged_asset("robots", "franka_robotiq_2f85.usd"))
-    if not usd.is_file():
-        pytest.skip("packaged Franka USD is not next to this package")
-    stage = Usd.Stage.Open(str(usd))
-    gripper = f"{stage.GetDefaultPrim().GetPath()}/Gripper/Robotiq_2F_85"
-    for side in ("left", "right"):
-        pad = stage.GetPrimAtPath(f"{gripper}/{side}_inner_finger")
-        assert pad.GetAttribute("physxRigidBody:enableCCD").Get() is True
-        for collider in pad.GetChildren():
-            assert not collider.GetAttribute("physxCollision:contactOffset").HasAuthoredValue()
-
-    package = ROOT / "source" / "franka_tabletop" / "franka_tabletop"
-    env_source = (package / "env_cfg.py").read_text(encoding="utf-8")
-    for source in (env_source, (package / "core" / "robot.py").read_text(encoding="utf-8")):
-        assert "contact_offset" not in source and "rest_offset" not in source
-
-
-def test_finger_drive_saturates_short_of_closed_instead_of_locking():
-    """The finger drive reaches its torque cap a few degrees before the closed target.
-
-    A stiffer drive saturates within a fraction of a degree. The solver then treats it as a position
-    lock that closes the pads through the object.
-    """
-    pytest.importorskip("pxr")
-    from franka_tabletop.paths import packaged_asset
-
-    from pxr import Usd
-
-    usd = Path(packaged_asset("robots", "franka_robotiq_2f85.usd"))
-    if not usd.is_file():
-        pytest.skip("packaged Franka USD is not next to this package")
-    stage = Usd.Stage.Open(str(usd))
-    joint = stage.GetPrimAtPath(f"{stage.GetDefaultPrim().GetPath()}/Gripper/Robotiq_2F_85/Joints/finger_joint")
-    # USD angular drive stiffness is per degree.
-    stiffness_per_rad = joint.GetAttribute("drive:angular:physics:stiffness").Get() * 180.0 / np.pi
-    saturation_deg = np.degrees(joint.GetAttribute("drive:angular:physics:maxForce").Get() / stiffness_per_rad)
-    assert 3.0 <= saturation_deg <= 10.0
-
-
-def test_inner_finger_mimics_are_overdamped_and_clamped_to_stroke():
-    """The inner finger and knuckle mimics are compliant so they yield to contact, overdamped so they do not
-    oscillate, and bounded to the 45 deg stroke of ``finger_joint`` so they cannot fold past closed or open.
-    """
-    pytest.importorskip("pxr")
-    from franka_tabletop.paths import packaged_asset
-
-    from pxr import Usd
-
-    usd = Path(packaged_asset("robots", "franka_robotiq_2f85.usd"))
-    if not usd.is_file():
-        pytest.skip("packaged Franka USD is not next to this package")
-    stage = Usd.Stage.Open(str(usd))
-    joints = f"{stage.GetDefaultPrim().GetPath()}/Gripper/Robotiq_2F_85/Joints"
-    for side in ("left", "right"):
-        for name in (f"{side}_inner_finger_joint", f"{side}_inner_finger_knuckle_joint"):
-            joint = stage.GetPrimAtPath(f"{joints}/{name}")
-            freq = joint.GetAttribute("physxMimicJoint:rotX:naturalFrequency").Get()
-            damping = joint.GetAttribute("physxMimicJoint:rotX:dampingRatio").Get()
-            gearing = joint.GetAttribute("physxMimicJoint:rotX:gearing").Get()
-            limits = (
-                joint.GetAttribute("physics:lowerLimit").Get(),
-                joint.GetAttribute("physics:upperLimit").Get(),
-            )
-            assert freq > 0.0 and damping >= 1.0, name
-            expected_limits = (0.0, 45.0) if gearing < 0.0 else (-45.0, 0.0)
-            assert limits == expected_limits, name
-
-
-def test_a_sixteen_env_shard_keeps_every_contact_pair():
-    """Closing the grippers in a full shard overflows the default PhysX patch buffer."""
-    source = (ROOT / "source" / "franka_tabletop" / "franka_tabletop" / "env_cfg.py").read_text(encoding="utf-8")
-    assert "gpu_max_rigid_patch_count = 2**21" in source
-    assert "gpu_found_lost_pairs_capacity = 2**23" in source
-
-
 def test_work_surface_collider_is_kinematic():
     """The oak and maple payloads are rigid bodies. They stay with the visual top."""
     pytest.importorskip("pxr")
@@ -1007,26 +911,8 @@ def test_stage_requires_a_background_and_a_fixture(tmp_path: Path):
         read_stage(tmp_path)
 
 
-def test_stage_physics_block_changes_substeps_but_not_the_control_rate():
-    pytest.importorskip("isaaclab_physx")
-    from franka_tabletop.env_cfg import TabletopBenchmarkEnvCfg, _apply_benchmark_physics
-
-    cfg = TabletopBenchmarkEnvCfg()
-    physx = cfg.sim.physics.isaacsim_physx
-    assert (cfg.decimation, cfg.sim.dt) == (8, 1.0 / 120.0)
-    assert (physx.enable_ccd, physx.solve_articulation_contact_last) == (False, False)
-    _apply_benchmark_physics(cfg, {"rate_hz": 60, "solver_position_iterations": 16, "enhanced_determinism": False})
-    assert (cfg.decimation, cfg.sim.dt, cfg.sim.render_interval) == (4, 1.0 / 60.0, 4)
-    assert cfg.decimation * cfg.sim.dt == pytest.approx(1.0 / 15.0)
-    props = [p for p in cfg.scene.robot.spawn.articulation_props if hasattr(p, "solver_position_iteration_count")]
-    assert [p.solver_position_iteration_count for p in props] == [16]
-    assert physx.enable_enhanced_determinism is False
-    with pytest.raises(ValueError):
-        _apply_benchmark_physics(cfg, {"rate_hz": 50})
-
-
 def test_brain_cfg_keeps_cameras_out_of_the_per_step_observation_group(monkeypatch):
-    pytest.importorskip("isaaclab_physx")
+    pytest.importorskip("isaaclab_newton")
     from franka_tabletop.core.observation_spec import OBSERVATION_CAMERAS
     from franka_tabletop.env_cfg import build_cfg
 
@@ -1039,7 +925,7 @@ def test_brain_cfg_keeps_cameras_out_of_the_per_step_observation_group(monkeypat
 
 
 def test_a_recording_run_renders_the_front_camera_at_one_grid_cell(monkeypatch):
-    pytest.importorskip("isaaclab_physx")
+    pytest.importorskip("isaaclab_newton")
     pytest.importorskip("warp")
     from franka_tabletop.core.clips import TILE_HW
     from franka_tabletop.env_cfg import build_cfg
@@ -1051,6 +937,10 @@ def test_a_recording_run_renders_the_front_camera_at_one_grid_cell(monkeypatch):
     assert (cfg.scene.cam_wrist.height, cfg.scene.cam_wrist.width) == (720, 1280)
     assert (cfg.scene.cam_exterior_left.height, cfg.scene.cam_exterior_left.width) == (720, 1280)
     assert cfg.scene.cam_exterior_right is None
+    small = build_cfg(observation={"cameras": ["cam_wrist"], "image_hw": [126, 224]})
+    assert (small.scene.cam_wrist.height, small.scene.cam_wrist.width) == (252, 448)
+    assert small.observation_image_hw == (126, 224)
+    assert (small.scene.cam_front.height, small.scene.cam_front.width) == TILE_HW
 
     monkeypatch.setattr("franka_tabletop.env_cfg.video_directory", lambda: None)
     plain = build_cfg(observation={"cameras": ["cam_wrist"]})
@@ -1344,6 +1234,35 @@ def test_observation_spec_keeps_the_declared_cameras_in_observation_order():
         requested_image_hw({"image_hw": [0, 320]})
 
 
+def test_a_camera_renders_larger_than_asked_within_full_size():
+    from franka_tabletop.core.observation_spec import render_hw
+
+    assert render_hw((126, 224), 4) == (504, 896)
+    assert render_hw((224, 224), 4) == (672, 672)
+    assert render_hw((180, 320), 4) == (720, 1280)
+    assert render_hw((720, 1280), 4) == (720, 1280)
+    assert render_hw((1080, 1920), 4) == (1080, 1920)
+
+
+def test_the_cameras_of_an_observation_render_together():
+    from types import SimpleNamespace
+
+    from franka_tabletop.core.observations import render_cameras
+
+    calls = []
+
+    class Camera:
+        supports_batch_update = True
+
+        @staticmethod
+        def update_batch(cameras, dt):
+            calls.append((len(cameras), dt))
+
+    env = SimpleNamespace(scene={"a": Camera(), "b": Camera()}, physics_dt=0.01)
+    render_cameras(env, ("a", "b"), frames=2)
+    assert calls == [(2, 0.0), (2, 0.01)]
+
+
 def test_tile_grid_places_env_zero_at_the_top_left():
     images = np.zeros((6, 2, 2, 3), dtype=np.uint8)
     images[0] = (1, 0, 0)
@@ -1480,7 +1399,7 @@ def test_planned_worlds_replace_the_cloner_only_while_the_env_is_built(monkeypat
     plan = plan_mixed([_mixed_scene("a", ["cup"]), _mixed_scene("b", ["mug"])], _mixed_stage())
     with pytest.raises(RuntimeError):
         with planned_worlds(plan):
-            worlds, _ = cloner.make_valid_clone_combinations(["obj0", "surface"], [2, 1], [object()])
+            worlds, _ = cloner.make_valid_clone_combinations(["obj0", "surface"], [("cup", "mug"), ("table",)], [object()])
             assert worlds == ((0, 2), (1, 2))
             raise RuntimeError("scene construction failed")
     assert cloner.make_valid_clone_combinations is original

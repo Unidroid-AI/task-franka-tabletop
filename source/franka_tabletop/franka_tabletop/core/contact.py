@@ -6,7 +6,7 @@
 """Contact readings. A force component above ``CONTACT_FORCE_N`` counts as touching, as in the reference benchmark.
 
 Finger sensors filter every object entity, in entity order. Each object that a task reads a pair
-for has its own sensor, filtered on the bodies it is paired with. PhysX reports the normal force.
+for has its own sensor, filtered on the bodies it is paired with.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from ..spec import TabletopTaskSpec
 from ..success import CONTACT_FORCE_N, required_pairs
 
 FINGER_SENSORS = ("gripper_left", "gripper_right")
+SURFACE_PRIM = "table"
+"""Prim name of the work surface in an env."""
 
 
 def pair_sensor_name(entity: str) -> str:
@@ -55,36 +57,41 @@ def fingers_touching(scene, num_envs: int, entities: Sequence[str]) -> dict[str,
     ``entities`` is in finger-sensor filter order.
     """
     touching = {entity: np.zeros(num_envs, dtype=bool) for entity in entities}
-    if not entities:
-        return touching
     for name in FINGER_SENSORS:
-        matrix = scene[name].data.normal_force_matrix_w
-        if matrix is None:
-            continue
-        forces = _array(matrix)
-        if forces.shape[2] != len(entities):
-            raise ValueError(f"contact sensor {name} has {forces.shape[2]} filters, expected {len(entities)}")
-        for index, entity in enumerate(entities):
+        forces = _array(scene[name].data.normal_force_matrix_w)
+        for index, entity in zip(_columns(scene[name], entities), entities):
             touching[entity] |= np.any(np.abs(forces[:, :, index]) > CONTACT_FORCE_N, axis=(1, 2))
     return touching
 
 
-def pair_forces(scene, num_envs: int, partners: dict[str, tuple[str, ...]]) -> dict[tuple[str, str], np.ndarray]:
-    """Force [N] on each ``(entity, partner)`` body from its partner, shape ``[num_envs, 3]``."""
+def pair_forces(scene, partners: dict[str, tuple[str, ...]]) -> dict[tuple[str, str], np.ndarray]:
+    """Force [N] on each ``(entity, partner)`` body from its partner, shape ``[num_envs, 3]``.
+
+    The whole contact force counts, which for an object at rest is what carries it. Newton's contact normals lean
+    outward at the edges of a mesh, and only friction balances them: the normal forces alone add up to ten times the
+    weight of a resting bowl sideways.
+    """
     found: dict[tuple[str, str], np.ndarray] = {}
     for entity, others in partners.items():
-        matrix = scene[pair_sensor_name(entity)].data.normal_force_matrix_w
-        if matrix is None:
-            continue
-        forces = _array(matrix).sum(axis=1)
-        if forces.shape[1] != len(others):
-            raise ValueError(f"contact sensor of {entity} has {forces.shape[1]} filters, expected {len(others)}")
-        for index, other in enumerate(others):
+        sensor = scene[pair_sensor_name(entity)]
+        forces = _array(sensor.data.force_matrix_w).sum(axis=1)
+        for index, other in zip(_columns(sensor, others), others):
             found[(entity, other)] = forces[:, index]
     return found
 
 
+def _columns(sensor, bodies: Sequence[str]) -> list[int]:
+    """Column of the force matrix that holds each of ``bodies``, which are in filter order.
+
+    Newton sorts the columns by body index, and names them. The body of the work surface is named after its prim.
+    """
+    names = list(sensor.filter_object_names)
+    wanted = [SURFACE_PRIM if body == SURFACE_SLOT else body for body in bodies]
+    if sorted(names) != sorted(wanted):
+        raise ValueError(f"contact sensor filters {names} do not match the bodies {wanted}")
+    return [names.index(name) for name in wanted]
+
+
 def _array(matrix) -> np.ndarray:
     """Force matrix on the host, shape ``[num_envs, bodies, filters, 3]``."""
-    values = matrix.torch if hasattr(matrix, "torch") else matrix
-    return values.detach().cpu().numpy() if hasattr(values, "detach") else np.asarray(values)
+    return matrix.torch.detach().cpu().numpy()
